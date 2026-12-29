@@ -1,9 +1,7 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -38,12 +36,12 @@ final class ExportDialog extends Ui {
         LocalDate[] starts = {today.minusDays(WEEK - 1L), today.minusDays(RECENT - 1L), current.atDay(1),
             last.atDay(1), null};
         LocalDate[] ends = {today, today, current.atEndOfMonth(), last.atEndOfMonth(), null};
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle("导出分析数据")
-            .setSingleChoiceItems(labels, 0, null)
-            .setNegativeButton("取消", null)
+            .setSingleChoiceItems(labels, 0)
+
             .setPositiveButton("下一步", (dialog, button) -> {
-                int i = ((AlertDialog) dialog).getListView().getCheckedItemPosition();
+                int i = ((Sheet) dialog).selection();
                 if (i >= 0 && i < labels.length) {
                     options(starts[i], ends[i]);
                 }
@@ -61,34 +59,38 @@ final class ExportDialog extends Ui {
             host.message("这段时间没有可导出的记录");
             return;
         }
-        ScrollView scroll = new ScrollView(host);
         LinearLayout content = column();
-        pad(content, 22, 12);
-        scroll.addView(content);
         String dates = start == null ? "全部记录" : start + " 至 " + end;
-        add(content, text(dates + "   ·   " + basic.size() + " 笔", 14, GREEN, true));
-        gap(content, 10);
-        add(content, small(basic.coverage()));
-        gap(content, 10);
-        add(content, small("默认导出真实时间、金额、分类及依据、场景、平台、渠道和账户类型。"
-            + "统计含所选期间的来源构成、商户消费规律和可观测的监听中断次数、时长。"
-            + "同一商户在文件内使用同一代号，方便分析消费频率。账户和自定义分类也使用代号。"
-            + "核对项会列出与候选账目的时间差和卡尾是否一致。不导出原始通知、卡号或交易单号。"));
+        add(content, text(dates, 14, INK, true));
+        gap(content, 6);
+        add(content, text(basic.size() + " 笔", 23, GREEN, true));
         gap(content, 12);
+        LinearLayout warning = column();
+        warning.setBackground(surface(SAND, 15));
+        pad(warning, 13, 12);
+        add(warning, text("明文 JSON，含真实金额和时间", 14, AMBER, true));
+        gap(warning, 5);
+        add(warning, small("仅供分析，不能恢复账本。请保存到本机，分享前检查内容。"));
+        add(content, warning);
+        gap(content, 8);
+        LinearLayout fields = column();
+        add(fields, small(basic.coverage()));
+        gap(fields, 8);
+        add(fields, small("包含分类和依据、场景、平台、渠道、账户类型及来源统计。商户、账户和自定义分类默认使用代号。"));
+        gap(fields, 8);
+        add(fields, small("统计商户消费规律和已知的监听中断。核对项含候选账目的时间差和卡尾匹配结果，不含原始通知、卡号或交易单号。"));
+        disclosure(content, "默认导出哪些信息？", fields);
         rule(content);
-        CheckBox summary = selection("附消费商户、商品、来源和自定义分类名称");
-        CheckBox notes = selection("另附个人备注");
+        gap(content, 6);
+        CheckBox summary = selection("附商户、商品、来源和自定义分类名称");
+        CheckBox notes = selection("附个人备注");
         add(content, summary);
         add(content, notes);
-        rule(content);
-        gap(content, 10);
-        add(content, small("选填文字会遮盖部分号码，仍可能含姓名、地址或其他私人信息。分享前请检查文件。"));
-        gap(content, 12);
-        add(content, text("JSON 是明文文件，仅用于分析，不能恢复账本。请选择手机本地目录，静账不会替你发送。", 13, AMBER, true));
-        showPrivate(new AlertDialog.Builder(host)
+        add(content, small("选填文字仍可能含姓名和地址，仅本次导出有效。"));
+        showPrivate(new Sheet.Builder(host)
             .setTitle("确认导出范围")
-            .setView(scroll)
-            .setNegativeButton("取消", null)
+            .setView(content)
+
             .setPositiveButton("选择保存位置", (dialog, button) -> {
                 boolean detailed = summary.isChecked() || notes.isChecked();
                 AnalysisExport file = detailed

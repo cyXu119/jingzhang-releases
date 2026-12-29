@@ -1,6 +1,5 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.inputmethod.EditorInfo;
@@ -113,7 +112,7 @@ final class Advisor extends Ui {
         }
         if (insight.now.estimated() || insight.before.estimated()) {
             gap(page, 8);
-            center(page, "所选期间含按参考汇率折算的金额", 12, SUB, false);
+            center(page, "金额含汇率估算", 12, SUB, false);
         }
         askBox(page, month);
     }
@@ -151,11 +150,14 @@ final class Advisor extends Ui {
         int height = host.getResources().getConfiguration().screenHeightDp;
         int space = Math.max(12, Math.min(53, (height - 762) / 2));
         gap(page, space);
-        star(page, 84);
+        star(page, Math.max(62, Math.min(84, height - 640)));
         gap(page, 12);
         List<Entry> members = options.individual() && !skipped
             ? insight.memberships() : java.util.Collections.emptyList();
-        if (members.size() == SpendingInsight.PAIR_SIZE) {
+        long unknown = LedgerStats.paid(insight.now.expenses(Categories.UNASSIGNED));
+        if (unknown > 0 && unknown >= insight.now.expense() - unknown) {
+            uncertain(page, insight, unknown, space);
+        } else if (members.size() == SpendingInsight.PAIR_SIZE) {
             subscriptions.question(page, insight.period, members, space, () -> {
                 skipped = true;
                 host.renderTop();
@@ -174,33 +176,56 @@ final class Advisor extends Ui {
     }
 
     /**
-     * 只有汇总权限时，给出一个有依据的问题，并让用户自主决定是否查看单笔。
+     * 待分类占实付一半及以上时先显示缺口，避免用少数已分类记录代表全部支出。
+     */
+    private void uncertain(LinearLayout page, SpendingInsight insight, long unknown, int space) {
+        LedgerStats now = insight.now;
+        center(page, "本月待分类", 16, SUB, true);
+        gap(page, 4);
+        center(page, shown(unknown), 32, INK, true);
+        gap(page, 7);
+        center(page, now.unclassified() + " 笔  ·  占实付 " + LedgerStats.percent(unknown, now.expense()), 14, AMBER, true);
+        gap(page, space);
+        LinearLayout box = card();
+        pad(box, 17, 16);
+        LinearLayout totals = row();
+        centeredMetric(totals, "全部实付", shown(now.expense()), 19);
+        centeredMetric(totals, "已分类", shown(now.expense() - unknown), 19);
+        add(box, totals);
+        gap(box, 16);
+        add(box, primary("查看待分类支出", () -> host.monthCategory(Categories.UNASSIGNED, insight.period)));
+        add(page, box);
+    }
+
+    /**
+     * 汇总页只描述已知的笔数和单价，具体商户仍需用户主动查账或授权单笔分析。
      */
     private void spotlight(LinearLayout page, SpendingInsight insight, int space) {
         LedgerStats now = insight.now;
         List<Entry> video = now.expenses(SpendingInsight.VIDEO);
         boolean suggest = !skipped && !options.individual() && video.size() > 1;
         String topic = suggest ? SpendingInsight.VIDEO : insight.topic();
-        String question = suggest ? "会员支出，有重叠吗？" : "这个月，钱花在哪儿了？";
+        String question = suggest ? "影音会员都在用吗？" : "这个月，钱花在哪儿了？";
         if (!now.hasActivity()) {
-            question = "从第一笔消费开始";
+            question = "本月还没有消费";
         }
         center(page, question, 22, INK, true);
         gap(page, 9);
-        String summary = suggest ? video.size() + " 笔影音会员支出，共 " + shown(LedgerStats.paid(video))
-            : now.purchases() + " 笔支出，净支出 " + shown(now.net());
+        String summary = suggest ? video.size() + " 笔会员支出  ·  " + shown(LedgerStats.paid(video))
+            : now.purchases() + " 笔支出  ·  净支出 " + shown(now.net());
         center(page, summary, 14, SUB, false);
         gap(page, space);
         LinearLayout box = card();
         pad(box, 17, 18);
         if (suggest) {
-            add(box, text("最近一个月，常看哪个平台？", 16, INK, true));
-            gap(box, 12);
-            add(box, small("目前只分析分类汇总。允许单笔分析后，可以对照两家商户的支出，再决定是否保留。"));
+            LinearLayout metrics = row();
+            centeredMetric(metrics, "平均每笔", shown(SpendingInsight.unit(video)), 19);
+            centeredMetric(metrics, "占本月实付", LedgerStats.percent(LedgerStats.paid(video), now.expense()), 19);
+            add(box, metrics);
             gap(box, 18);
-            add(box, primary("选择分析范围", () -> host.open(MainActivity.PRIVACY)));
+            add(box, primary("查看会员支出", () -> host.expenses(SpendingInsight.VIDEO, insight.period)));
             gap(box, 4);
-            add(box, pill("先看其他消费", GREEN, 0, () -> {
+            add(box, pill("看看其他消费", GREEN, 0, () -> {
                 skipped = true;
                 host.renderTop();
             }));
@@ -215,25 +240,20 @@ final class Advisor extends Ui {
             gap(box, 15);
             add(box, primary("看看" + name + "支出", () -> host.observe(topic, insight.period)));
             if (skipped) {
-                add(box, pill("重新查看会员建议", GREEN, 0, () -> {
+                add(box, pill("查看会员支出", GREEN, 0, () -> {
                     skipped = false;
                     host.renderTop();
                 }));
             }
         } else {
-            boolean some = now.purchases() > 0;
-            String label = some ? "还有 " + now.unclassified() + " 笔消费待分类" : "这里会出现你的消费观察";
-            add(box, text(label, 17, INK, true));
-            gap(box, 10);
-            add(box, small(some ? "有了分类，才能比较每类支出的次数和均价。" : "记录消费后，静账会在本机汇总分类，帮你比较前后两个月。"));
-            gap(box, 18);
-            add(box, primary(some ? "查看账本" : "记一笔", () -> {
-                if (some) {
-                    host.ledgerMonth(insight.period);
-                } else {
-                    host.editor(null);
-                }
-            }));
+            boolean refund = now.refunds() > 0;
+            if (refund) {
+                pair(box, "本月到账退款", shown(now.refunds()));
+                gap(box, 12);
+                add(box, primary("查看退款", () -> host.search("退款", insight.period)));
+            } else {
+                add(box, primary("记一笔", () -> host.editor(null)));
+            }
         }
         add(page, box);
     }
@@ -260,7 +280,7 @@ final class Advisor extends Ui {
         field.setPadding(dp(15), dp(6), dp(9), dp(6));
         field.addView(glyph(R.drawable.v_sparkle, GREEN, 19));
         gap(field, 9);
-        EditText input = input("问问静账，外卖花了多少？", 80);
+        EditText input = input("本月外卖花了多少？", 80);
         input.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         input.setOnEditorActionListener((view, code, event) -> {
             if (code == EditorInfo.IME_ACTION_SEND) {
@@ -365,10 +385,9 @@ final class Advisor extends Ui {
             label = "全部收入";
             value = stats.income();
         }
-        showPrivate(new AlertDialog.Builder(host).setTitle(stats.period() + "  ·  " + label)
+        showPrivate(new Sheet.Builder(host).setTitle(stats.period() + "  ·  " + label)
             .setMessage(shown(value) + (stats.estimated() ? "（含汇率估算）" : "") + "\n仅统计已入账的记录。")
-            .setPositiveButton("查看账本", (d, which) -> host.ledgerMonth(YearMonth.from(first)))
-            .setNegativeButton("关闭", null));
+            .setPositiveButton("查看账本", (d, which) -> host.ledgerMonth(YearMonth.from(first))));
     }
 
     private void lookup(String keyword, LocalDate first, LocalDate end, Entry.Kind kind) {
@@ -377,9 +396,8 @@ final class Advisor extends Ui {
             LedgerStats stats = new LedgerStats(host.ledger().entries(), first, end);
             summary = keywordResult(stats, keyword, kind);
         }
-        showPrivate(new AlertDialog.Builder(host).setTitle("本机查询").setMessage(summary)
-            .setPositiveButton("去查账", (d, which) -> host.search(keyword, YearMonth.from(first)))
-            .setNegativeButton("关闭", null));
+        showPrivate(new Sheet.Builder(host).setTitle("本机查询").setMessage(summary)
+            .setPositiveButton("去查账", (d, which) -> host.search(keyword, YearMonth.from(first))));
     }
 
     /**

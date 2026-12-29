@@ -1,13 +1,21 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
+import android.graphics.drawable.ColorDrawable;
 import android.text.InputFilter;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -27,11 +35,40 @@ final class CategoryDialogs extends Ui {
      */
     void pick(Consumer<String> selected) {
         CategoryRules rules = host.ledger().rules();
+        chooseParent("消费分类", rules, parent -> children(rules, parent, selected));
+    }
+
+    /**
+     * 分类图标与快捷记账页一致。自定义分类可以换行，长名称不会挤掉相邻列。
+     */
+    private void chooseParent(String title, CategoryRules rules, Consumer<String> callback) {
         List<String> parents = rules.choices("");
-        showPrivate(new AlertDialog.Builder(host)
-            .setTitle("消费分类")
-            .setItems(parents.toArray(new String[0]), (d, i) -> children(rules, parents.get(i), selected))
-            .setNegativeButton("取消", null));
+        int count = host.getResources().getConfiguration().screenWidthDp < NARROW_WIDTH ? 3 : 4;
+        LinearLayout grid = column();
+        Sheet sheet = new Sheet.Builder(host).setTitle(title).setView(grid).create();
+        for (int start = 0; start < parents.size(); start += count) {
+            LinearLayout line = row();
+            for (int i = start; i < start + count; i++) {
+                if (i >= parents.size()) {
+                    fill(line, new View(host));
+                    continue;
+                }
+                String name = parents.get(i);
+                int color = categoryColor(name);
+                LinearLayout item = column();
+                item.setGravity(Gravity.CENTER);
+                pad(item, 2, 10);
+                item.addView(picture(categoryIcon(name), color, tint(color), 39, 21), dp(39), dp(39));
+                gap(item, 5);
+                center(item, name, 14, INK, true);
+                fill(line, tap(item, 0, 14, () -> {
+                    sheet.dismiss();
+                    callback.accept(name);
+                }));
+            }
+            add(grid, line);
+        }
+        sheet.show();
     }
 
     /**
@@ -44,7 +81,7 @@ final class CategoryDialogs extends Ui {
             return;
         }
         children.add(0, "只选「" + name + "」");
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle(name)
             .setItems(children.toArray(new String[0]), (d, i) -> {
                 String path = i == 0 ? name : name + "/" + children.get(i);
@@ -58,42 +95,75 @@ final class CategoryDialogs extends Ui {
      */
     void batch(List<Entry> rows) {
         CategoryRules rules = host.ledger().rules();
-        boolean[] checked = new boolean[rows.size()];
-        String[] labels = new String[rows.size()];
-        for (int i = 0; i < rows.size(); i++) {
-            Entry row = rows.get(i);
-            String value = host.masked() ? "••••" : yuan(row.getCents());
-            String detail = row.details().product();
-            labels[i] = title(row) + (detail.isEmpty() ? "" : " · " + detail) + "\n"
-                + STAMP.format(local(row.getTime())) + "    " + value;
-        }
-        showPrivate(new AlertDialog.Builder(host)
-            .setTitle("选择用途相同的消费")
-            .setMultiChoiceItems(labels, checked, (d, i, on) -> checked[i] = on)
-            .setNegativeButton("取消", null)
+        Set<Entry> selected = new LinkedHashSet<>();
+        ListView list = new ListView(host);
+        list.setDivider(new ColorDrawable(WHITE));
+        list.setDividerHeight(dp(8));
+        ArrayAdapter<Entry> adapter = new ArrayAdapter<>(host, android.R.layout.simple_list_item_1, rows) {
+            @Override
+            public View getView(int index, View recycled, ViewGroup parent) {
+                Entry row = rows.get(index);
+                return candidate(row, selected.contains(row));
+            }
+        };
+        list.setAdapter(adapter);
+        Sheet sheet = new Sheet.Builder(host)
+            .setTitle("选择同类消费")
+            .setList(list)
             .setPositiveButton("选分类", (d, i) -> {
-                List<Entry> selected = new ArrayList<>();
-                for (int index = 0; index < checked.length; index++) {
-                    if (checked[index]) {
-                        selected.add(rows.get(index));
-                    }
+                if (!selected.isEmpty()) {
+                    pick(path -> confirm(rules, new ArrayList<>(selected), path));
                 }
-                if (selected.isEmpty()) {
-                    host.message("未选择账目，未做更改");
-                    return;
-                }
-                pick(path -> confirm(rules, selected, path));
-            }));
+            }).create();
+        sheet.selectedAction("选分类", 0, "笔");
+        list.setOnItemClickListener((parent, view, index, id) -> {
+            Entry entry = rows.get(index);
+            if (!selected.remove(entry)) {
+                selected.add(entry);
+            }
+            sheet.selectedAction("选分类", selected.size(), "笔");
+            adapter.notifyDataSetChanged();
+        });
+        sheet.show();
+    }
+
+    private View candidate(Entry row, boolean selected) {
+        LinearLayout item = row();
+        item.setBackground(surface(selected ? MINT : PAPER, 16));
+        pad(item, 10, 11);
+        item.addView(selectionMark(selected), dp(32), dp(32));
+        gap(item, 6);
+        LinearLayout labels = column();
+        String name = title(row);
+        add(labels, text(name, 14, INK, true));
+        String detail = row.details().product();
+        boolean description = !detail.isEmpty() && !detail.equals(name);
+        if (!host.masked() && description) {
+            gap(labels, 3);
+            add(labels, small(detail));
+        }
+        gap(labels, 4);
+        TextView stamp = single(STAMP.format(local(row.getTime())), 12, SUB, false);
+        fit(stamp, 10, 12);
+        add(labels, stamp);
+        fill(item, labels);
+        gap(item, 6);
+        TextView total = single(shown(row.getCents()), 16, INK, true);
+        fit(total, 10, 16);
+        total.setMaxWidth(dp(host.getResources().getConfiguration().screenWidthDp * 0.36f));
+        item.addView(total);
+        item.setSelected(selected);
+        return item;
     }
 
     /**
      * 分类批量变更前再次列明范围，不改交易金额或备注。
      */
     private void confirm(CategoryRules rules, List<Entry> selected, String path) {
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle("将 " + selected.size() + " 笔归入「" + Categories.display(path) + "」？")
             .setMessage("只修改选中的记录，保留其他明细，不自动建立商户规则。")
-            .setNegativeButton("取消", null)
+
             .setPositiveButton("确认分类", (d, i) ->
                 host.ledger().organize(rules, null, selected, path, host::message)));
     }
@@ -119,9 +189,9 @@ final class CategoryDialogs extends Ui {
             labels.add(state + key + "\n→  " + Categories.display(rule.getValue()));
         }
         int offset = labels.size() - keys.size();
-        AlertDialog.Builder builder = new AlertDialog.Builder(host)
+        Sheet.Builder builder = new Sheet.Builder(host)
             .setTitle("分类与商户规则")
-            .setNegativeButton("关闭", null)
+
             .setNeutralButton("如何记住商户", (d, i) -> help());
         showPrivate(builder.setItems(labels.toArray(new String[0]), (d, i) -> {
             if (i == 0) {
@@ -140,23 +210,20 @@ final class CategoryDialogs extends Ui {
      * 明确规则范围和保护手动分类的约定。
      */
     private void help() {
-        showPrivate(new AlertDialog.Builder(host)
-            .setTitle("只记住具体商户")
-            .setMessage("打开一笔支出，选择分类并勾选「记住这个商户」，保存后同名商户自动归类。"
-                + "支付渠道、综合平台和未知商户不适用。不同用途常混在一起的店铺，建议只改本笔。"
-                + "\n\n点击已有规则可以调整、停用、移除，或先预览再应用到历史记录。")
-            .setPositiveButton("知道了", null));
+        LinearLayout help = column();
+        add(help, option(R.drawable.v_pencil, "编辑一笔支出", "选好分类，勾选记住商户后保存。", null));
+        rule(help);
+        add(help, option(R.drawable.v_tags, "下次自动归类", "仅针对具体商户。支付渠道和综合平台不适用。", null));
+        rule(help);
+        add(help, option(R.drawable.v_layers, "点已有规则调整", "可停用、移除，或预览后应用到历史记录。", null));
+        showPrivate(new Sheet.Builder(host).setTitle("如何记住商户").setView(help));
     }
 
     /**
      * 创建二级分类前先选父级。
      */
     private void parent(CategoryRules rules) {
-        List<String> parents = rules.choices("");
-        showPrivate(new AlertDialog.Builder(host)
-            .setTitle("归到哪个一级分类？")
-            .setItems(parents.toArray(new String[0]), (d, i) -> name(rules, parents.get(i)))
-            .setNegativeButton("取消", null));
+        chooseParent("选择一级分类", rules, parent -> name(rules, parent));
     }
 
     /**
@@ -169,10 +236,10 @@ final class CategoryDialogs extends Ui {
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setHint("最多 10 个字");
         String title = parent.isEmpty() ? "新建一级分类" : parent + "  ·  新建二级分类";
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setView(input)
             .setTitle(title)
-            .setNegativeButton("取消", null)
+
             .setPositiveButton("保存", (d, i) -> {
                 CategoryRules next = rules.copy();
                 String error = next.add(parent, input.getText().toString());
@@ -189,20 +256,19 @@ final class CategoryDialogs extends Ui {
             return;
         }
         List<String> paths = new ArrayList<>(rules.custom());
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle("自定义分类")
-            .setItems(paths.toArray(new String[0]), (d, i) -> remove(rules, paths.get(i)))
-            .setNegativeButton("关闭", null));
+            .setItems(paths.toArray(new String[0]), (d, i) -> remove(rules, paths.get(i))));
     }
 
     /**
      * 避免误触直接移除。
      */
     private void remove(CategoryRules rules, String path) {
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle("移除「" + Categories.display(path) + "」？")
             .setMessage("只移除分类选项，历史记录仍保留原分类。")
-            .setNegativeButton("取消", null)
+
             .setPositiveButton("移除", (d, i) -> {
                 CategoryRules next = rules.copy();
                 persist(rules, next, next.remove(path));
@@ -216,7 +282,7 @@ final class CategoryDialogs extends Ui {
         String path = rules.merchants().get(key);
         String change = rules.paused(key) ? "重新启用" : "暂停使用";
         String[] actions = {"更改分类并启用", change, "预览并应用到历史", "删除规则"};
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle(key + "\n" + Categories.display(path))
             .setItems(actions, (d, i) -> {
                 CategoryRules next = rules.copy();
@@ -246,10 +312,10 @@ final class CategoryDialogs extends Ui {
      * 删除规则不会批量更改交易分类。
      */
     private void forget(CategoryRules rules, String key) {
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle("删除「" + key + "」的规则？")
             .setMessage("之前的账目保持不变。")
-            .setNegativeButton("取消", null)
+
             .setPositiveButton("删除", (d, i) -> {
                 CategoryRules next = rules.copy();
                 next.forget(key);
@@ -277,11 +343,11 @@ final class CategoryDialogs extends Ui {
             return;
         }
         String total = host.masked() ? "" : "，共 " + yuan(sum);
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle("将历史消费归入「" + Categories.display(path) + "」？")
             .setMessage("所有月份中商户为「" + key + "」的 " + matches.size() + " 笔" + total
                 + "。跳过手动分类，确认后会锁定这批记录的分类。")
-            .setNegativeButton("取消", null)
+
             .setPositiveButton("应用", (d, i) ->
                 host.ledger().organize(rules, null, matches, path, host::message)));
     }

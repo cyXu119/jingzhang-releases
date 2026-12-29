@@ -28,7 +28,7 @@ final class LedgerStats {
     static final String COFFEE = "餐饮/咖啡茶饮";
 
     /**
-     * 对比月份的第一天。
+     * 区间第一天。
      */
     private final LocalDate start;
 
@@ -48,9 +48,9 @@ final class LedgerStats {
     private final Map<String, Long> totals = new LinkedHashMap<>();
 
     /**
-     * 按日统计净支出，含没有交易的日期。
+     * 区间天数，含没有交易的日期。
      */
-    private final long[] days;
+    private final int days;
 
     /**
      * 当期支出，单位分。
@@ -88,12 +88,12 @@ final class LedgerStats {
     private boolean estimated;
 
     /**
-     * 当日或按月的区间，包括起止边界。
+     * 自然日、周或月的区间，包括起止边界。
      */
     LedgerStats(List<Entry> all, LocalDate first, LocalDate last) {
         start = first;
         end = last;
-        days = new long[(int) (last.toEpochDay() - first.toEpochDay()) + 1];
+        days = (int) (last.toEpochDay() - first.toEpochDay()) + 1;
         long from = first.atStartOfDay(Ui.ZONE).toInstant().toEpochMilli();
         long until = last.plusDays(1).atStartOfDay(Ui.ZONE).toInstant().toEpochMilli();
         for (Entry entry : all) {
@@ -126,8 +126,6 @@ final class LedgerStats {
     private void add(Entry entry) {
         rows.add(entry);
         long paid = entry.getCents();
-        int day = (int) (Ui.local(entry.getTime()).toLocalDate().toEpochDay() - start.toEpochDay());
-        days[day] += entry.expense();
         estimated |= entry.estimated() && entry.getKind() != Entry.Kind.TRANSFER;
         switch (entry.getKind()) {
             case EXPENSE -> {
@@ -236,20 +234,6 @@ final class LedgerStats {
         return month + start.getDayOfMonth() + "–" + end.getDayOfMonth() + " 日";
     }
 
-    /**
-     * 按日或按周累加，最后一个点始终等于当期净支出。
-     */
-    long[] trend(boolean weekly) {
-        int span = weekly ? 7 : 1;
-        long[] series = new long[(days.length + span - 1) / span + 1];
-        long sum = 0;
-        for (int i = 0; i < days.length; i++) {
-            sum += days[i];
-            series[i / span + 1] = sum;
-        }
-        return series;
-    }
-
     List<Entry> rows() {
         return rows;
     }
@@ -283,7 +267,7 @@ final class LedgerStats {
     }
 
     int length() {
-        return days.length;
+        return days;
     }
 
     boolean estimated() {

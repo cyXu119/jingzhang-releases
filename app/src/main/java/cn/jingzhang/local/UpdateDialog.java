@@ -1,6 +1,5 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
@@ -29,7 +28,7 @@ final class UpdateDialog extends Ui {
     /**
      * 仅在窗口打开时刷新。
      */
-    private AlertDialog dialog;
+    private Sheet dialog;
 
     /**
      * 显示检查、下载及安装结果。
@@ -129,8 +128,8 @@ final class UpdateDialog extends Ui {
         automatic.setOnCheckedChangeListener((view, enabled) -> updates.automatic(enabled));
         add(list, automatic);
         add(list, small("有新版时在「守护」显示提示，不会自动下载。仅访问 GitHub 的公开发布信息和安装包，不上传账单。"));
-        dialog = showPrivate(new AlertDialog.Builder(host).setTitle("静账更新")
-            .setView(scroll).setNegativeButton("关闭", null).setPositiveButton("检查更新", null));
+        dialog = showPrivate(new Sheet.Builder(host).setTitle("静账更新")
+            .setView(scroll).setPositiveButton("检查更新", null));
         dialog.setOnDismissListener(closed -> {
             if (closed != dialog) {
                 return;
@@ -139,7 +138,7 @@ final class UpdateDialog extends Ui {
             updates.cancel();
             dialog = null;
         });
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> next());
+        dialog.primaryAction().setOnClickListener(view -> next());
         updates.check();
         content();
     }
@@ -174,7 +173,7 @@ final class UpdateDialog extends Ui {
         status.setText(updates.status());
         progress.setVisibility(updates.busy() ? View.VISIBLE : View.GONE);
         GitHubRelease release = updates.release();
-        TextView button = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        TextView button = dialog.primaryAction();
         button.setEnabled(!updates.busy());
         if (release == null) {
             detail.setVisibility(View.GONE);

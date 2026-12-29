@@ -1,6 +1,5 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -30,14 +29,13 @@ final class CleanupDialog extends Ui {
     }
 
     private void preview(YearMonth month, CleanupPlan plan) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(host)
-            .setTitle(month.getMonthValue() + " 月账目整理")
-            .setNegativeButton("关闭", null);
+        Sheet.Builder builder = new Sheet.Builder(host)
+            .setTitle(month.getMonthValue() + " 月账目整理");
         if (plan.undoMonth != null) {
             builder.setNeutralButton("撤销上次", (dialog, which) -> undo(plan));
         }
         if (plan.groups().isEmpty()) {
-            builder.setMessage("本月暂无可整理的重复支出、规律扣款或关联凭证。其余未入账记录可在账目核对中查看。");
+            builder.setMessage("暂无整理建议。未入账记录请看待核对。");
             showPrivate(builder);
             return;
         }
@@ -45,7 +43,7 @@ final class CleanupDialog extends Ui {
         LinearLayout list = column();
         pad(list, 22, 12);
         scroll.addView(list);
-        add(list, small("只勾选你确认的组。金额和时间相近也可能是两笔消费，下一步可预览变化。"));
+        add(list, small("只勾选确认的记录，下一步预览对收支的影响。"));
         List<CleanupPlan.Group> selected = new ArrayList<>();
         CleanupPlan.Action previous = null;
         for (CleanupPlan.Group group : plan.groups()) {
@@ -58,8 +56,8 @@ final class CleanupDialog extends Ui {
             choice(list, group, selected);
         }
         builder.setView(scroll).setPositiveButton("预览变化", null);
-        AlertDialog dialog = showPrivate(builder);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        Sheet dialog = showPrivate(builder);
+        dialog.primaryAction().setOnClickListener(view -> {
             if (selected.isEmpty()) {
                 host.message("请先勾选确认的记录");
                 return;
@@ -167,8 +165,8 @@ final class CleanupDialog extends Ui {
         return String.join("\n", lines);
     }
 
-    private void confirm(AlertDialog parent, CleanupPlan plan, List<CleanupPlan.Group> selected) {
-        showPrivate(new AlertDialog.Builder(host)
+    private void confirm(Sheet parent, CleanupPlan plan, List<CleanupPlan.Group> selected) {
+        showPrivate(new Sheet.Builder(host)
             .setTitle("确认整理这 " + selected.size() + " 组？")
             .setMessage(impact(plan, selected, host.masked()))
             .setNegativeButton("返回检查", null)
@@ -180,11 +178,11 @@ final class CleanupDialog extends Ui {
 
     private void undo(CleanupPlan plan) {
         YearMonth month = plan.undoMonth;
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle("撤销上次整理？")
             .setMessage("将 " + month.getYear() + " 年 " + month.getMonthValue()
                 + " 月上次整理涉及的记录还原，其他账目不变。")
-            .setNegativeButton("取消", null)
+
             .setPositiveButton("确认撤销", (dialog, which) -> host.ledger().undoCleanup(plan, host::message)));
     }
 }

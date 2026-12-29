@@ -54,7 +54,7 @@ final class SubscriptionPage extends Ui {
     void question(LinearLayout page, YearMonth period, List<Entry> members, int space, Runnable skip) {
         Entry a = members.get(0);
         Entry b = members.get(1);
-        center(page, "两份会员，能省下一份吗？", 22, INK, true);
+        center(page, "两份会员都在用吗？", 22, INK, true);
         gap(page, 9);
         String type = recurring(a) && recurring(b) ? "续费" : "会员支出";
         center(page, period.getMonthValue() + " 月这 2 笔" + type + "共 " + shown(a.getCents() + b.getCents()),
@@ -67,13 +67,18 @@ final class SubscriptionPage extends Ui {
         rule(card);
         gap(card, 9);
         LinearLayout prompt = row();
-        fill(prompt, text("最近一个月，常用哪个平台？", 15, INK, true));
+        fill(prompt, text("最近常用哪个？", 15, INK, true));
         prompt.addView(pill("跳过", SUB, 0, skip));
         add(card, prompt);
         gap(card, 7);
         LinearLayout choices = row();
         choice(choices, a.getMerchant(), false, () -> choose(a, b, a, false));
         choice(choices, b.getMerchant(), false, () -> choose(a, b, b, false));
+        if (host.getResources().getConfiguration().screenWidthDp < NARROW_WIDTH) {
+            add(card, choices);
+            gap(card, 6);
+            choices = row();
+        }
         choice(choices, "都常用", false, () -> choose(a, b, null, false));
         choice(choices, "都没用", false, () -> choose(a, b, null, true));
         add(card, choices);
@@ -86,6 +91,7 @@ final class SubscriptionPage extends Ui {
             gap(group, 6);
         }
         TextView pick = single(label, 13, active ? WHITE : GREEN, true);
+        fit(pick, 10, 13);
         pick.setContentDescription(label);
         pad(pick, 3, 6);
         pick.setGravity(Gravity.CENTER);
@@ -116,7 +122,7 @@ final class SubscriptionPage extends Ui {
             return "预计 " + DAY.format(next) + "  ·  按月推算";
         }
         String type = monthly ? "连续包月" : recurring(entry) ? "续费" : "影音会员";
-        return DAY.format(date) + "  ·  " + type;
+        return date.getMonthValue() + "/" + date.getDayOfMonth() + " · " + type;
     }
 
     private LinearLayout member(Entry entry, boolean alternate, boolean forecast) {
@@ -128,7 +134,10 @@ final class SubscriptionPage extends Ui {
         gap(item, 10);
         fill(item, labels(entry.getMerchant(), cadence(entry, forecast)));
         gap(item, 5);
-        item.addView(text(shown(entry.getCents()), 16, INK, true));
+        TextView price = single(shown(entry.getCents()), 16, INK, true);
+        price.setMaxWidth(dp(host.getResources().getConfiguration().screenWidthDp * 0.33f));
+        fit(price, 10, 16);
+        item.addView(price);
         gap(item, 6);
         item.addView(glyph(R.drawable.v_next, SUB, 13));
         return tap(item, 0, 12, () -> host.detail(entry));
@@ -154,7 +163,7 @@ final class SubscriptionPage extends Ui {
         if (keep) {
             center(page, "先保留两份会员", 23, INK, true);
             gap(page, 9);
-            center(page, "两份都用得上，暂不把它们计作可省开销。", 14, SUB, false);
+            center(page, "暂不计入可省金额。", 14, SUB, false);
         } else {
             estimate(page, candidate);
         }
@@ -167,7 +176,7 @@ final class SubscriptionPage extends Ui {
         }
         add(page, charges);
         gap(page, 10);
-        add(page, small("是否自动续费、下次扣款日和价格以平台为准。静账不会替你取消。"));
+        add(page, small("续费信息以平台为准，静账不会自动退订。"));
         if (!keep) {
             sharing(page, candidate);
         }
@@ -180,7 +189,7 @@ final class SubscriptionPage extends Ui {
     private void estimate(LinearLayout page, Entry candidate) {
         boolean blocked = !sharing.isEmpty() && !"只有我".equals(sharing);
         long amount = candidate.getCents() + (unused ? second.getCents() : 0);
-        String title = blocked ? "先确认使用情况" : "假如下次不再续费，可能少花";
+        String title = blocked ? "先确认使用情况" : "下次不续费，预计少花";
         center(page, title, 17, INK, true);
         gap(page, 7);
         center(page, shown(blocked ? 0 : amount), 32, GREEN, true);

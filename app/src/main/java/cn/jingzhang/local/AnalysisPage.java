@@ -61,10 +61,6 @@ final class AnalysisPage extends Ui {
         gap(metrics, 13);
         rule(metrics);
         gap(metrics, 13);
-        if (!earlier.isEmpty()) {
-            add(metrics, small("上月同期 " + earlier.size() + " 次，平均每笔 " + shown(SpendingInsight.unit(earlier))));
-            gap(metrics, 7);
-        }
         add(metrics, text(insight.reason(path), 14, INK, false));
         add(page, metrics);
         if (!recent.isEmpty()) {
@@ -139,7 +135,7 @@ final class AnalysisPage extends Ui {
         pair(totals, "当期净支出", shown(now.net()));
         add(page, totals);
         gap(page, 10);
-        add(page, small("按已入账记录计算，净支出扣除到账退款，不计转账、还款和定投本金。"));
+        add(page, small("净支出已扣退款，不含转账、还款和定投。"));
         if (!topic.isEmpty()) {
             gap(page, 15);
             LinearLayout note = card();

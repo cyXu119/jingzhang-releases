@@ -14,17 +14,18 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
 
 /**
  * 账本、待核对清单和月报使用相同的净支出口径。
  */
 final class LedgerPage extends Ui {
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M月d日  EEE", Locale.CHINA);
-    private static final int MONTH_OPTIONS = 13;
     private final LinearLayout page;
     private final YearMonth month;
+    /**
+     * 分类、列表和图表共用的边界，待核对入口仍包含所有月份。
+     */
+    private final LedgerPeriod period;
     private final LocalDate today = LocalDate.now(ZONE);
     private final List<Entry> visible = new ArrayList<>();
     private final List<Entry> pending = new ArrayList<>();
@@ -42,17 +43,18 @@ final class LedgerPage extends Ui {
     private final LedgerStats stats;
     private int converting;
 
-    LedgerPage(MainActivity host, LinearLayout page, List<Entry> rows, YearMonth month) {
+    LedgerPage(MainActivity host, LinearLayout page, List<Entry> rows, LedgerPeriod period) {
         super(host);
         this.page = page;
-        this.month = month;
-        stats = LedgerStats.month(rows, month);
+        this.period = period;
+        month = YearMonth.from(period.anchor());
+        stats = new LedgerStats(rows, period.first(), period.last());
         for (Entry entry : rows) {
             if (entry.awaitingAmount()) {
                 reminders.add(entry);
             } else if (entry.needsReview()) {
                 pending.add(entry);
-            } else if (YearMonth.from(local(entry.getTime())).equals(month)) {
+            } else if (period.contains(local(entry.getTime()).toLocalDate())) {
                 visible.add(entry);
                 if (entry.awaitingRate()) {
                     converting++;
@@ -63,28 +65,19 @@ final class LedgerPage extends Ui {
 
     void home(Entry.Kind filter, int limit) {
         LinearLayout head = titleBar(page, "账本");
+        TextView chart = pill("统计", GREEN, WHITE, () -> host.open(MainActivity.SUMMARY));
+        chart.setContentDescription("收支统计");
+        chart.setCompoundDrawablesWithIntrinsicBounds(R.drawable.v_chart, 0, 0, 0);
+        chart.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(GREEN));
+        chart.setCompoundDrawablePadding(dp(5));
+        chart.setMinHeight(dp(44));
+        head.addView(chart);
+        gap(head, 8);
         head.addView(actionIcon(R.drawable.v_search, "查一笔账", INK, WHITE, 44, () -> host.search("")));
-        gap(head, 9);
+        gap(head, 8);
         head.addView(actionIcon(R.drawable.v_add, "记一笔", INK, WHITE, 44, () -> host.editor(null)));
-        gap(page, 10);
-        LinearLayout date = row();
-        TextView choice = single(monthName(), 17, INK, true);
-        choice.setCompoundDrawablePadding(dp(6));
-        choice.setCompoundDrawablesWithIntrinsicBounds(0, 0, R.drawable.v_down, 0);
-        choice.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(INK));
-        choice.setMinHeight(dp(44));
-        choice.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout period = row();
-        period.addView(tap(choice, Color.TRANSPARENT, 14, this::pickMonth));
-        fill(date, period);
-        LinearLayout jump = row();
-        pad(jump, 7, 12);
-        jump.addView(glyph(R.drawable.v_chart, GREEN, 16));
-        gap(jump, 5);
-        jump.addView(text("收支统计  ›", 14, GREEN, true));
-        date.addView(tap(jump, Color.TRANSPARENT, 14, () -> host.summary(month)));
-        add(page, date);
-        gap(page, 10);
+        gap(page, 14);
+        new PeriodPicker(host, period, host::selectPeriod).controls(page);
         LinearLayout overview = row();
         overview.setBackground(surface(WHITE, 23));
         pad(overview, 8, 18);
@@ -94,7 +87,7 @@ final class LedgerPage extends Ui {
         add(page, overview);
         if (stats.estimated() || converting > 0) {
             gap(page, 7);
-            String note = stats.estimated() ? "收支含按参考汇率折算的金额。" : "";
+            String note = stats.estimated() ? "含汇率估算  " : "";
             if (converting > 0) {
                 note += converting + " 笔外币待换算。";
             }
@@ -123,27 +116,32 @@ final class LedgerPage extends Ui {
             empty();
         } else if (selected.isEmpty()) {
             gap(page, 28);
-            center("当月暂无这类记录", 15, SUB);
+            center("暂无这类记录", 15, SUB);
         } else {
-            list(selected, limit);
+            list(selected, limit, filter);
         }
-        gap(page, 14);
-        LinearLayout tools = card();
-        if (stats.unclassified() > 0) {
-            add(tools, option(R.drawable.v_tags, stats.unclassified() + " 笔待分类", "已计入支出，可批量整理",
-                () -> host.openCategory(Categories.UNASSIGNED)));
-            rule(tools);
+        boolean monthly = period.unit() == LedgerPeriod.Unit.MONTH;
+        boolean canOrganize = monthly && !visible.isEmpty();
+        if (stats.unclassified() > 0 || canOrganize) {
+            gap(page, 14);
+            LinearLayout tools = card();
+            if (stats.unclassified() > 0) {
+                add(tools, option(R.drawable.v_tags, stats.unclassified() + " 笔待分类", "批量整理",
+                    () -> host.openCategory(Categories.UNASSIGNED)));
+            }
+            if (canOrganize) {
+                if (stats.unclassified() > 0) {
+                    rule(tools);
+                }
+                add(tools, option(R.drawable.v_layers, "整理本月", "重复记录和分类建议",
+                    () -> new CleanupDialog(host).show(month)));
+            }
+            add(page, tools);
         }
-        add(tools, option(R.drawable.v_layers, "整理本月", "预览重复记录和分类建议", () -> new CleanupDialog(host).show(month)));
-        add(page, tools);
     }
 
     private String number(long value) {
         return host.masked() ? "••••" : Money.format(value);
-    }
-
-    private String monthName() {
-        return month.getYear() + " 年 " + month.getMonthValue() + " 月";
     }
 
     /**
@@ -155,8 +153,8 @@ final class LedgerPage extends Ui {
         }
         boolean quiet = pending.isEmpty();
         int color = quiet ? SUB : AMBER;
-        String label = quiet ? reminders.size() + " 条提醒待补金额，暂不计收支"
-            : pending.size() + " 笔待核对，暂不计入收支";
+        String label = quiet ? reminders.size() + " 条提醒待补金额"
+            : pending.size() + " 笔待核对  ·  全部月份";
         gap(page, 12);
         LinearLayout link = row();
         pad(link, 14, 12);
@@ -167,28 +165,6 @@ final class LedgerPage extends Ui {
         add(page, tap(link, quiet ? WHITE : SAND, 15, () -> host.openReview(quiet)));
     }
 
-    private void pickMonth() {
-        List<YearMonth> choices = new ArrayList<>();
-        Set<YearMonth> periods = new TreeSet<>((x, y) -> y.compareTo(x));
-        for (int i = 0; i < MONTH_OPTIONS; i++) {
-            periods.add(YearMonth.now(ZONE).minusMonths(i));
-        }
-        for (Entry entry : host.ledger().entries()) {
-            periods.add(YearMonth.from(local(entry.getTime())));
-        }
-        choices.addAll(periods);
-        String[] names = new String[choices.size()];
-        for (int i = 0; i < choices.size(); i++) {
-            YearMonth option = choices.get(i);
-            names[i] = option.getYear() + " 年 " + option.getMonthValue() + " 月";
-        }
-        new android.app.AlertDialog.Builder(host).setTitle("选择月份")
-            .setSingleChoiceItems(names, choices.indexOf(month), (dialog, which) -> {
-                host.selectMonth(choices.get(which));
-                dialog.dismiss();
-            }).setNegativeButton("取消", null).show();
-    }
-
     private void empty() {
         LinearLayout box = card();
         box.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -196,17 +172,8 @@ final class LedgerPage extends Ui {
         boolean enabled = host.ledger().options().enabled() && host.ledger().options().access();
         box.addView(picture(enabled ? R.drawable.v_inbox : R.drawable.v_bell, GREEN, MINT, 52, 25), dp(52), dp(52));
         gap(box, 15);
-        TextView title = text(enabled ? "这个月还没有记录" : "付款后，账目自动整理", 17, INK, true);
-        title.setGravity(Gravity.CENTER);
-        add(box, title);
-        gap(box, 8);
-        String copy = enabled ? "支持的消费通知会在这里汇总。\n也可以从个人账单补入之前的记录。"
-            : "授权后，在手机上识别交易通知。\n金额明确就记账，拿不准的留给你核对。";
-        TextView explain = text(copy, 13, SUB, false);
-        explain.setGravity(Gravity.CENTER);
-        explain.setLineSpacing(dp(5), 1);
-        add(box, explain);
-        gap(box, 18);
+        center(box, "这段时间暂无记录", 16, INK, true);
+        gap(box, 17);
         if (!enabled) {
             add(box, primary("设置自动记账", () -> host.navigate(MainActivity.GUARD)));
             gap(box, 10);
@@ -238,23 +205,16 @@ final class LedgerPage extends Ui {
         }
         add(page, top);
         gap(page, 16);
-        String date = month.getYear() + " 年 " + month.getMonthValue() + " 月";
-        add(page, text(date + "  ·  " + rows.size() + " 笔  ·  " + shown(total), 15, GREEN, true));
-        gap(page, 9);
-        if (unknown) {
-            String tip = rows.isEmpty() ? "本月已整理完" : "这些消费已计入支出。点开一笔补用途，或勾选相同用途一起分类。";
-            add(page, small(tip));
-            if (!rows.isEmpty()) {
-                gap(page, 12);
-                LinearLayout source = card();
-                add(source, option(R.drawable.v_download, "从个人账单补充明细",
-                    "本机核对微信或支付宝账单，先预览再导入", host::chooseBill));
-                add(page, source);
-            }
-        } else {
-            add(page, small("按付款时的实付金额统计。点开一笔可查看来源、修改分类和补充备注。"));
+        add(page, text(period.label(), 14, SUB, false));
+        gap(page, 6);
+        add(page, text(rows.size() + " 笔  ·  " + shown(total), 20, INK, true));
+        if (unknown && !rows.isEmpty()) {
+            gap(page, 12);
+            LinearLayout source = card();
+            add(source, option(R.drawable.v_download, "从个人账单补全", "微信、支付宝  ·  导入前可预览", host::chooseBill));
+            add(page, source);
         }
-        list(rows, limit);
+        list(rows, limit, Entry.Kind.EXPENSE);
     }
 
     /**
@@ -265,7 +225,7 @@ final class LedgerPage extends Ui {
     }
 
     void review(int limit, boolean showReminders, String focus) {
-        header(page, "待核对");
+        header(page, "待核对").addView(small("全部月份 · 未入账"));
         LinearLayout filters = segments();
         segment(filters, "待核对 " + pending.size(), !showReminders, () -> host.openReview(false));
         segment(filters, "待补金额 " + reminders.size(), showReminders, () -> host.openReview(true));
@@ -295,11 +255,9 @@ final class LedgerPage extends Ui {
             add(page, small("这条提醒已处理，以下是其他待核对记录。"));
             gap(page, 8);
         }
-        add(page, small("包含所有月份。这里只列需要判断的记录，确认前不计入收支。"));
         if (pairs.size() > 1 && !host.masked()) {
-            gap(page, 12);
             LinearLayout offer = card();
-            String hint = pairs.size() + " 组可对照已入账明细，勾选同一笔后合并";
+            String hint = pairs.size() + " 组疑似重复";
             add(offer, option(R.drawable.v_layers, "批量核对同额记录", hint, () -> new ReviewDialog(host).show(pairs)));
             add(page, offer);
         }
@@ -315,7 +273,7 @@ final class LedgerPage extends Ui {
         }
         List<Entry> others = new ArrayList<>(pending);
         others.remove(target);
-        list(others, limit);
+        list(others, limit, null);
     }
 
     /**
@@ -336,13 +294,10 @@ final class LedgerPage extends Ui {
             center("暂无缺少金额的提醒", 17, GREEN);
             return;
         }
-        add(page, small("这些通知缺少明确金额，可能与已记账目重复。暂不计入收支。"
-            + "收到匹配的凭证后会自动补全，也可以点开手动填写。"));
-        gap(page, 12);
         LinearLayout source = card();
-        add(source, option(R.drawable.v_download, "用微信或支付宝账单补全", "仅在本机核对，导入前可预览", host::chooseBill));
+        add(source, option(R.drawable.v_download, "从个人账单补全", "微信、支付宝  ·  导入前可预览", host::chooseBill));
         add(page, source);
-        list(reminders, limit);
+        list(reminders, limit, null);
     }
 
     private void center(String title, int size, int color) {
@@ -351,11 +306,16 @@ final class LedgerPage extends Ui {
         add(page, label);
     }
 
-    private void list(List<Entry> entries, int limit) {
+    /**
+     * 全部流水显示当日净支出，单项筛选只汇总该类型金额。转账不进入收支。
+     */
+    private void list(List<Entry> entries, int limit, Entry.Kind filter) {
+        String label = filter == null ? "净支出 " : filter.caption() + " ";
         Map<LocalDate, Long> daily = new java.util.HashMap<>();
         for (Entry entry : entries) {
-            if (entry.posted()) {
-                daily.merge(local(entry.getTime()).toLocalDate(), entry.expense(), Long::sum);
+            if (entry.posted() && filter != Entry.Kind.TRANSFER) {
+                long value = filter == null ? entry.expense() : entry.getCents();
+                daily.merge(local(entry.getTime()).toLocalDate(), value, Long::sum);
             }
         }
         LinearLayout group = null;
@@ -375,9 +335,15 @@ final class LedgerPage extends Ui {
                     header = day.getYear() + "年" + header;
                 }
                 LinearLayout dateLine = row();
-                fill(dateLine, single(header, 13, SUB, true));
+                TextView heading = single(header, 13, SUB, true);
+                fit(heading, 10, 13);
+                fill(dateLine, heading);
                 if (daily.containsKey(date) && !host.masked()) {
-                    dateLine.addView(single("净支出 " + yuan(daily.get(date)), 12, SUB, true));
+                    gap(dateLine, 4);
+                    TextView total = single(label + yuan(daily.get(date)), 12, SUB, true);
+                    total.setMaxWidth(dp(host.getResources().getConfiguration().screenWidthDp * 0.52f));
+                    fit(total, 10, 12);
+                    dateLine.addView(total);
                 }
                 add(page, dateLine);
                 gap(page, 8);
@@ -407,10 +373,15 @@ final class LedgerPage extends Ui {
             case EXPENSE -> categoryIcon(entry.getCategory());
         };
         int tone = entry.getKind() == Entry.Kind.EXPENSE ? categoryColor(entry.getCategory()) : GREEN;
-        line.addView(picture(icon, tone, tint(tone), 40, 21));
-        gap(line, 11);
+        boolean narrow = host.getResources().getConfiguration().screenWidthDp < NARROW_WIDTH;
+        line.addView(picture(icon, tone, tint(tone), narrow ? 34 : 40, narrow ? 18 : 21));
+        gap(line, narrow ? 8 : 11);
         LinearLayout labels = column();
         String main = title(entry);
+        String generic = entry.getCategory() + "消费";
+        if (entry.getMerchant().isEmpty() && main.equals(generic)) {
+            main = entry.sourceNames();
+        }
         add(labels, single(main, 15, INK, true));
         String note = entry.details().note();
         String detail = note.isEmpty() ? entry.details().product() : note;
@@ -424,7 +395,9 @@ final class LedgerPage extends Ui {
         boolean review = entry.needsReview();
         Entry match = pairs.get(entry);
         if (match != null || entry.awaitingAmount()) {
-            context += "  " + entry.sourceNames();
+            if (!main.equals(entry.sourceNames()) && !main.startsWith(entry.sourceNames() + " · ")) {
+                context += "  " + entry.sourceNames();
+            }
         } else if (review) {
             context += "  " + entry.getReview();
         } else if (entry.getFunding() != null) {
@@ -438,11 +411,11 @@ final class LedgerPage extends Ui {
         } else {
             context += "  " + entry.sourceNames();
         }
-        add(labels, single(context, 12, review ? AMBER : SUB, false));
+        add(labels, text(context, 12, review ? AMBER : SUB, false));
         if (match != null) {
             gap(labels, 4);
-            String other = CLOCK.format(local(match.getTime())) + "  " + title(match);
-            add(labels, single("已记  " + other, 12, GREEN, false));
+            String other = CLOCK.format(local(match.getTime())) + "  " + match.sourceNames();
+            add(labels, text("已记  " + other, 12, GREEN, false));
         }
         fill(line, labels);
         gap(line, 6);
@@ -454,7 +427,8 @@ final class LedgerPage extends Ui {
             case EXPENSE -> INK;
         };
         TextView figure = single(host.masked() ? "••••" : amount(entry), 16, color, true);
-        figure.setMaxWidth(dp(136));
+        fit(figure, 10, 16);
+        figure.setMaxWidth(dp(host.getResources().getConfiguration().screenWidthDp * 0.37f));
         values.addView(figure, WRAP, WRAP);
         gap(values, 5);
         String category = entry.getKind() == Entry.Kind.EXPENSE ? Categories.label(entry) : entry.getKind().caption();
@@ -494,57 +468,16 @@ final class LedgerPage extends Ui {
     }
 
     /**
-     * 收支趋势按当月实际天数绘制，历史月份比较完整自然月。
+     * 收支、图表和分类共享同一时间范围。
      */
     void summary(boolean accounts, boolean weekly) {
         LinearLayout top = header(page, "收支统计");
-        top.addView(pill(monthName() + " ﹀", GREEN, WHITE, this::pickMonth));
-        boolean current = YearMonth.from(today).equals(month);
-        LedgerStats span = current ? LedgerStats.through(visible, today) : stats;
-        LedgerStats before = span.previous(host.ledger().entries(), today);
-        LinearLayout block = card();
-        pad(block, 16, 15);
-        LinearLayout controls = row();
-        String caption = current ? "本月净支出" : "月净支出";
-        fill(controls, text(caption, 15, INK, true));
-        LinearLayout period = segments();
-        segment(period, "按日", !weekly, () -> host.weekly(false));
-        segment(period, "按周", weekly, () -> host.weekly(true));
-        controls.addView(period, dp(125), WRAP);
-        add(block, controls);
-        gap(block, 9);
-        TextView amount = single(shown(stats.net()), 28, INK, true);
-        fit(amount, 14, 28);
-        block.addView(amount, FILL, dp(37));
-        String average = shown(LedgerStats.average(span.net(), span.length()));
-        add(block, small("日均 " + average + (stats.estimated() ? "   ·   含汇率估算" : "")));
-        if (span.length() != stats.length() && span.rows().size() != stats.rows().size()) {
-            add(block, small("总额含本月未来日期的账目，日均和趋势只算到今天。"));
-        }
-        if (!host.masked() && span.hasActivity()) {
-            gap(block, 8);
-            block.addView(new MoneyChart(host, span.trend(weekly)), FILL, dp(105));
-            LinearLayout dates = row();
-            fill(dates, small("1 日"));
-            dates.addView(small(weekly ? "按周累计" : "按日累计"));
-            TextView end = small(span.length() + " 日");
-            end.setGravity(Gravity.END);
-            fill(dates, end);
-            add(block, dates);
-            gap(block, 12);
-            String delta = MoneyChart.comparison(span, before);
-            add(block, text(delta, 13, GREEN, true));
-        }
-        if (stats.invested() > 0) {
-            pair(block, "定投本金 · 不计消费", shown(stats.invested()));
-        }
-        if (converting > 0) {
-            add(block, small(converting + " 笔外币换算后计入收支"));
-        }
-        add(page, block);
+        top.addView(actionIcon(R.drawable.v_info, "统计口径", GREEN, WHITE, 44, this::definitions));
+        new PeriodPicker(host, period, host::selectPeriod).controls(page);
+        overview(weekly);
         gap(page, 14);
         LinearLayout group = card();
-        pad(group, 16, 14);
+        pad(group, 16, 12);
         LinearLayout sort = row();
         fill(sort, text(accounts ? "付款账户" : "支出分类", 16, INK, true));
         sort.addView(pill(accounts ? "按分类" : "按账户", GREEN, MINT, () -> host.switchSummary(!accounts)));
@@ -552,21 +485,122 @@ final class LedgerPage extends Ui {
         List<Map.Entry<String, Long>> sorted = stats.distribution(accounts);
         if (sorted.isEmpty()) {
             gap(group, 17);
-            center(group, "当月还没有可统计的消费", 14, SUB, false);
+            center(group, "暂无支出", 14, SUB, false);
         } else if (host.masked()) {
             pair(group, "已隐藏金额", "••••");
         } else {
-            MoneyChart.distribution(this, group, sorted, stats.expense(), accounts, month);
+            gap(group, 4);
+            add(group, small("实付 " + shown(stats.expense()) + (stats.refunds() > 0 ? "，未扣退款" : "")));
+            MoneyChart.distribution(this, group, sorted, stats.expense(), accounts, period);
         }
         add(page, group);
-        gap(page, 10);
-        add(page, small("消费按实付统计，退款在到账月冲减净支出。转账、还款和待核对记录不计收支。"));
-        if (host.ledger().options().summaries() && !host.masked()) {
+        if (period.unit() == LedgerPeriod.Unit.MONTH) {
+            MonthlyInsights insights = new MonthlyInsights(host, month, today);
+            insights.overview(page);
+            if (host.ledger().options().summaries() && hasVisibleSpending()) {
+                gap(page, 14);
+                add(page, pill("查看月度分析  ›", GREEN, WHITE, () -> host.report(month)));
+            }
+            insights.habits(page);
+        } else if (!stats.rows().isEmpty()) {
             gap(page, 14);
-            add(page, primary("让 AI 解读这个月", () -> host.report(month)));
+            add(page, pill("查看这" + (period.unit() == LedgerPeriod.Unit.DAY ? "一天" : "一周") + "的流水",
+                GREEN, WHITE, () -> host.search("")));
         }
-        MonthlyInsights insights = new MonthlyInsights(host, month, today);
-        insights.overview(page);
-        insights.habits(page);
+    }
+
+    private boolean hasVisibleSpending() {
+        return !host.masked() && stats.hasActivity();
+    }
+
+    /**
+     * 首先显示净支出，再展示原额、退款与收入。三个视图采用相同的统计边界。
+     */
+    private void overview(boolean weekly) {
+        LinearLayout block = card();
+        pad(block, 16, 16);
+        LinearLayout heading = row();
+        LinearLayout headline = column();
+        String note = stats.estimated() ? "  ·  含汇率估算" : "";
+        add(headline, text("净支出" + note, 14, SUB, true));
+        gap(headline, 4);
+        TextView amount = single(shown(stats.net()), 30, INK, true);
+        fit(amount, 12, 30);
+        headline.addView(amount, FILL, dp(42));
+        fill(heading, headline);
+        if (period.unit() == LedgerPeriod.Unit.MONTH && hasVisibleSpending()) {
+            gap(heading, 6);
+            LinearLayout mode = segments();
+            segment(mode, "每天", !weekly, () -> host.weekly(false));
+            segment(mode, "每周", weekly, () -> host.weekly(true));
+            heading.addView(mode, dp(112), WRAP);
+        }
+        add(block, heading);
+        if (hasVisibleSpending()) {
+            comparison(block);
+        }
+        gap(block, 14);
+        LinearLayout totals = row();
+        centeredMetric(totals, "支出", number(stats.expense()), 16);
+        centeredMetric(totals, "退款", number(stats.refunds()), 16);
+        centeredMetric(totals, "收入", number(stats.income()), 16);
+        add(block, totals);
+        if (hasVisibleSpending()) {
+            gap(block, 16);
+            new MoneyChart(host, period, stats, weekly).show(block);
+        }
+        if (stats.invested() > 0) {
+            pair(block, "定投本金 · 不计支出", shown(stats.invested()));
+        }
+        if (converting > 0) {
+            gap(block, 8);
+            add(block, small(converting + " 笔外币待换算"));
+        }
+        add(page, block);
+    }
+
+    /**
+     * 仅在存在可比的支出或退款时给出差额。有未来日期的账目时按完整期间计算。
+     */
+    private void comparison(LinearLayout block) {
+        boolean future = stats.rows().stream().anyMatch(row -> local(row.getTime()).toLocalDate().isAfter(today));
+        LocalDate through = !future && period.contains(today) ? today : period.last();
+        int days = (int) (through.toEpochDay() - period.first().toEpochDay()) + 1;
+        boolean single = period.unit() == LedgerPeriod.Unit.DAY;
+        String mean = single ? "" : "日均 " + shown(LedgerStats.average(stats.net(), days));
+        LedgerStats prior = period.comparison(host.ledger().entries(), through);
+        String text = mean;
+        if (prior.hasActivity()) {
+            long difference = stats.net() - prior.net();
+            String previous = single ? "前一天" : "上" + period.unit().label;
+            if (!through.equals(period.last())) {
+                previous += "同期";
+            }
+            String delta = difference == 0 ? "持平" : (difference > 0 ? "多 " : "少 ") + shown(Math.abs(difference));
+            String comparison = "比" + previous + delta;
+            String joined = mean + "  ·  " + comparison;
+            int width = host.getResources().getConfiguration().screenWidthDp;
+            boolean wrap = small(joined).getPaint().measureText(joined) > dp(width - 70);
+            text = single ? comparison : (wrap ? mean + "\n" + comparison : joined);
+        }
+        if (!text.isEmpty()) {
+            gap(block, 4);
+            add(block, small(text));
+        }
+    }
+
+    /**
+     * 统计口径可随时查看，常用页面只保留数字和需要处理的状态。
+     */
+    private void definitions() {
+        LinearLayout box = column();
+        add(box, option(R.drawable.v_wallet, "净支出", "实付支出减去期间内到账的退款", null));
+        rule(box);
+        add(box, option(R.drawable.v_chart, "分类和账户", "按支出原额统计，组合支付拆分到账户", null));
+        rule(box);
+        add(box, option(R.drawable.v_calendar, "每周从周一开始", "月图只统计所选月内的日期", null));
+        rule(box);
+        add(box, option(R.drawable.v_inbox, "不计入收支", "转账、还款、待核对和待换算记录", null));
+        new Sheet.Builder(host).setTitle("统计口径").setView(box).show();
     }
 }

@@ -704,14 +704,35 @@ public final class LedgerApp extends Application {
     static final class Plan {
         private final Map<String, Entry> changed = new LinkedHashMap<>();
         private final long version;
-        private final String details;
+        /**
+         * 来源平台和解析结果独立展示，预览不包含原文件正文。
+         */
+        private final String source;
+        /**
+         * 文件中不满足导入条件的行。
+         */
+        private final int skipped;
+        /**
+         * 新增并计入收支的记录。
+         */
+        private int inserted;
+        /**
+         * 需要用户核对的记录。
+         */
+        private int review;
+        /**
+         * 可以补充已有账目的凭证。
+         */
+        private int matched;
+        /**
+         * 已经存在且无需更新的记录。
+         */
+        private int unchanged;
 
         private Plan(BillFile.Result result, Book view, long version) {
             this.version = version;
-            int inserted = 0;
-            int review = 0;
-            int matched = 0;
-            int unchanged = 0;
+            source = result.name();
+            skipped = result.skipped();
             for (Entry incoming : result.entries()) {
                 Entry record = view.reconcile(incoming);
                 if (record == null) {
@@ -730,18 +751,34 @@ public final class LedgerApp extends Application {
                     }
                 }
             }
-            details = result.name() + "  ·  本机解析完成\n\n新增 " + inserted + " 笔，待核对 " + review
-                + " 笔\n匹配已有 " + matched + " 笔，重复 " + unchanged + " 笔\n"
-                + "跳过 " + result.skipped() + " 行（非交易、失败或字段不足）\n\n"
-                + "不会覆盖你已修改的分类。待核对项暂不计入收支。";
         }
 
         boolean empty() {
             return changed.isEmpty();
         }
 
-        String details() {
-            return details;
+        String source() {
+            return source;
+        }
+
+        int skipped() {
+            return skipped;
+        }
+
+        int inserted() {
+            return inserted;
+        }
+
+        int matched() {
+            return matched;
+        }
+
+        int review() {
+            return review;
+        }
+
+        int unchanged() {
+            return unchanged;
         }
     }
 }

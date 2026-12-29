@@ -1,6 +1,5 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
@@ -13,13 +12,10 @@ import android.widget.TextView;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
 
 /**
  * 本机查账。金额按分精确匹配，资金账户按组合支付的实际来源筛选。
@@ -32,6 +28,11 @@ final class SearchPage extends Ui {
      * 每次只渲染一屏以上的有限行数。
      */
     private static final int PAGE = 30;
+
+    /**
+     * 仅保存筛选日期，不保存关键字。
+     */
+    private static final String SEARCH_DATE = "searchDate";
 
     /**
      * 续费快捷筛选也识别明确的连续包月描述。
@@ -49,19 +50,14 @@ final class SearchPage extends Ui {
     private String account = "";
 
     /**
-     * 日期限制用于查看首页当日全部流水。
-     */
-    private LocalDate day;
-
-    /**
-     * 从观察页进入时按原有的分类路径精确匹配。
+     * AI 打开的细分类。
      */
     private String category = "";
 
     /**
-     * 空值表示所有月份。
+     * 空值表示所有日期。
      */
-    private YearMonth period = YearMonth.now(ZONE);
+    private LedgerPeriod period = LedgerPeriod.month(YearMonth.now(ZONE));
 
     /**
      * 当前展开的条数。
@@ -73,27 +69,47 @@ final class SearchPage extends Ui {
     }
 
     void reset(String text, YearMonth month) {
+        range(text, month == null ? null : LedgerPeriod.month(month));
+    }
+
+    void range(String text, LedgerPeriod target) {
         keyword = text;
         account = "";
         category = "";
-        day = null;
-        period = month;
+        period = target;
         limit = PAGE;
     }
 
-    void account(String name, YearMonth month) {
-        reset("", month);
+    void account(String name, LedgerPeriod target) {
+        range("", target);
         account = name;
     }
 
     void today(LocalDate date) {
-        reset("", YearMonth.from(date));
-        day = date;
+        range("", new LedgerPeriod(LedgerPeriod.Unit.DAY, date));
     }
 
     void expenses(String path, YearMonth month) {
         reset("", month);
         category = path;
+    }
+
+    /**
+     * 系统重建页面时只保留日期范围，不把搜索词或账户写进状态。
+     */
+    void save(android.os.Bundle out) {
+        out.putString(SEARCH_DATE, period == null ? "" : period.anchor().toString());
+        if (period != null) {
+            out.putString("searchUnit", period.unit().name());
+        }
+    }
+
+    void restore(android.os.Bundle state) {
+        if (state.containsKey(SEARCH_DATE)) {
+            String date = state.getString(SEARCH_DATE, "");
+            String unit = state.getString("searchUnit", LedgerPeriod.Unit.MONTH.name());
+            period = date.isEmpty() ? null : new LedgerPeriod(LedgerPeriod.Unit.valueOf(unit), LocalDate.parse(date));
+        }
     }
 
     void show(LinearLayout page) {
@@ -200,13 +216,12 @@ final class SearchPage extends Ui {
             }
         }
         LinearLayout bar = row();
-        String title = keyword.isEmpty() ? "最近账目" : "搜索结果";
-        if (day != null) {
-            title = "当日流水";
-        }
-        fill(bar, single(title + "  " + found.size() + " 笔", 16, INK, true));
-        String span = day == null ? periodName(period) : day.getMonthValue() + " 月 " + day.getDayOfMonth() + " 日";
-        bar.addView(pill(span + " ﹀", GREEN, WHITE, this::chooseMonth));
+        fill(bar, single("共 " + found.size() + " 笔", 15, INK, true));
+        String span = period == null ? "全部日期" : period.label();
+        TextView range = pill(span + " ﹀", GREEN, WHITE, this::chooseRange);
+        range.setMaxWidth(dp(host.getResources().getConfiguration().screenWidthDp * 0.64f));
+        fit(range, 10, 13);
+        bar.addView(range);
         add(results, bar);
         gap(results, 10);
         LinearLayout box = card();
@@ -230,30 +245,28 @@ final class SearchPage extends Ui {
                 matches(results);
             }));
         } else if (offerInsight()) {
-            LedgerStats month = LedgerStats.month(host.ledger().entries(), period);
+            YearMonth target = YearMonth.from(period.anchor());
+            LedgerStats month = LedgerStats.month(host.ledger().entries(), target);
             int count = month.expenses(LedgerStats.DELIVERY).size();
             boolean relevant = key.isEmpty() || key.contains("外卖");
             if (count > 0 && relevant) {
                 LinearLayout insight = card();
-                add(insight, option(R.drawable.v_sparkle, period.getMonthValue() + " 月外卖花了多少？",
-                    "查看 " + count + " 笔外卖和上月的对比", () -> host.observe(LedgerStats.DELIVERY, period)));
+                add(insight, option(R.drawable.v_sparkle, target.getMonthValue() + " 月外卖花了多少？",
+                    "查看 " + count + " 笔外卖和上月的对比", () -> host.observe(LedgerStats.DELIVERY, target)));
                 add(results, insight);
             }
         }
     }
 
     private boolean offerInsight() {
-        boolean full = period != null && day == null;
+        boolean full = period != null && period.unit() == LedgerPeriod.Unit.MONTH;
         boolean plain = account.isEmpty() && category.isEmpty();
         return full && plain && host.ledger().options().summaries();
     }
 
     private boolean inScope(Entry entry) {
         LocalDate date = local(entry.getTime()).toLocalDate();
-        if (period != null && !period.equals(YearMonth.from(date))) {
-            return false;
-        }
-        if (day != null && !day.equals(date)) {
+        if (period != null && !period.contains(date)) {
             return false;
         }
         if (!category.isEmpty()) {
@@ -290,33 +303,12 @@ final class SearchPage extends Ui {
         return fields.toLowerCase(Locale.ROOT).contains(key);
     }
 
-    private String periodName(YearMonth month) {
-        if (month == null) {
-            return "所有月份";
-        }
-        return YearMonth.now(ZONE).equals(month) ? "本月" : month.getYear() + " 年 " + month.getMonthValue() + " 月";
-    }
-
-    private void chooseMonth() {
-        Set<YearMonth> months = new TreeSet<>(Collections.reverseOrder());
-        months.add(YearMonth.now(ZONE));
-        for (Entry entry : host.ledger().entries()) {
-            months.add(YearMonth.from(local(entry.getTime())));
-        }
-        List<YearMonth> choices = new ArrayList<>();
-        choices.add(null);
-        choices.addAll(months);
-        String[] names = new String[choices.size()];
-        for (int i = 0; i < names.length; i++) {
-            names[i] = periodName(choices.get(i));
-        }
-        showPrivate(new AlertDialog.Builder(host).setTitle("查询范围")
-            .setSingleChoiceItems(names, day == null ? choices.indexOf(period) : -1, (dialog, which) -> {
-                day = null;
-                period = choices.get(which);
-                limit = PAGE;
-                dialog.dismiss();
-                host.renderTop();
-            }).setNegativeButton("取消", null));
+    private void chooseRange() {
+        LedgerPeriod current = period == null ? LedgerPeriod.month(YearMonth.now(ZONE)) : period;
+        new PeriodPicker(host, current, choice -> {
+            period = choice;
+            limit = PAGE;
+            host.renderTop();
+        }).show(false, true);
     }
 }

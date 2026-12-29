@@ -1,10 +1,8 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.graphics.Color;
 import android.view.View;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.time.LocalDate;
@@ -97,40 +95,28 @@ final class MonthlyInsights extends Ui {
     }
 
     void overview(LinearLayout page) {
-        heading(page, "记账质量");
+        gap(page, 14);
         LinearLayout block = card();
-        pad(block, 18, 16);
+        pad(block, 16, 15);
         LinearLayout title = row();
-        fill(title, text("有分类依据的消费", 15, INK, true));
+        fill(title, text("有分类依据的支出", 15, INK, true));
         title.addView(text(percentage(), 18, GREEN, true));
         gap(title, 5);
         title.addView(glyph(R.drawable.v_next, SUB, 15));
         add(block, title);
-        if (quality.gross() > 0) {
-            if (!host.masked()) {
-                gap(block, 12);
-                LinearLayout overview = row();
-                segment(overview, quality.explained(), GREEN);
-                segment(overview, quality.gross() - quality.explained(), UNKNOWN);
-                add(block, overview);
-            }
-            gap(block, 9);
-            add(block, small(shown(quality.explained()) + " / " + shown(quality.gross()) + "   ·   不含仅按平台推测的部分"));
-            gap(block, 7);
-            add(block, text(evidence(), 13, GREEN, true));
-        } else {
-            gap(block, 8);
-            add(block, small("当月还没有已入账消费，暂无可计算的占比。"));
-        }
-        String hint = hint();
-        if (!hint.isEmpty()) {
+        if (quality.gross() > 0 && !host.masked()) {
             gap(block, 12);
-            rule(block);
-            gap(block, 11);
-            add(block, text(hint, 13, AMBER, true));
+            LinearLayout overview = row();
+            segment(overview, quality.explained(), GREEN);
+            segment(overview, quality.gross() - quality.explained(), UNKNOWN);
+            add(block, overview);
         }
-        tap(block, WHITE, 20, this::details);
-        add(page, block);
+        String status = hint();
+        if (!status.isEmpty()) {
+            gap(block, 10);
+            add(block, text(status, 13, AMBER, true));
+        }
+        add(page, tap(block, WHITE, 22, this::details));
     }
 
     private String percentage() {
@@ -192,56 +178,55 @@ final class MonthlyInsights extends Ui {
         return String.join("   ·   ", lines);
     }
 
+    /**
+     * 先显示本月金额构成与可执行的核对入口，解释和技术细节按需展开。
+     */
     private void details() {
-        ScrollView scroll = new ScrollView(host);
         LinearLayout box = column();
-        pad(box, 22, 12);
-        scroll.addView(box);
         if (quality.gross() > 0) {
-            add(box, text("分类依据   " + percentage(), 16, INK, true));
+            LinearLayout breakdown = column();
+            breakdown.setBackground(surface(PAPER, 18));
+            pad(breakdown, 15, 16);
+            LinearLayout summary = row();
+            fill(summary, text("有分类依据", 15, INK, true));
+            summary.addView(text(percentage(), 21, GREEN, true));
+            add(breakdown, summary);
             if (!host.masked()) {
-                addBar(box);
+                addBar(breakdown);
             }
-            amountLine(box, "手选、商户规则或账单分类", quality.specified(), GREEN);
-            amountLine(box, "按商户、商品等信息推断", quality.inferred(), INFERRED);
-            amountLine(box, "仅按平台推断", quality.platform(), GUESSED);
-            amountLine(box, "暂无充分依据", quality.unknown(), UNKNOWN);
-            gap(box, 10);
-            add(box, small("前两项占已入账消费原额的比例。推断可能有误，分类占比不能说明是否漏账。"));
-            gap(box, 16);
-            add(box, text(evidence(), 14, GREEN, true));
-            gap(box, 6);
-            add(box, small("银行和银行短信算一类，钱包、支付页和账单算一类，订单付款算一类。配送进度只补店名。"));
-            if (quality.enriched() > 0) {
-                gap(box, 5);
-                add(box, small("其中 " + quality.enriched() + " 笔由配送通知补充商户，可点开账目查看关联依据。"));
-            }
+            amountLine(breakdown, "手选、规则或账单", quality.specified(), GREEN);
+            amountLine(breakdown, "商户或商品推断", quality.inferred(), INFERRED);
+            amountLine(breakdown, "仅凭平台推断", quality.platform(), GUESSED);
+            amountLine(breakdown, "依据不足", quality.unknown(), UNKNOWN);
+            add(box, breakdown);
+            gap(box, 8);
         }
-        connection(box);
-        List<String> pending = new ArrayList<>();
-        if (quality.review() > 0) {
-            pending.add(quality.review() + " 笔待核对");
-        }
-        if (quality.missing() > 0) {
-            pending.add(quality.missing() + " 条待补金额");
-        }
-        if (quality.waiting() > 0) {
-            pending.add(quality.waiting() + " 笔待换汇");
-        }
-        if (!pending.isEmpty()) {
-            gap(box, 14);
-            add(box, small("尚未计入收支   " + String.join("，", pending)));
-        }
-        gap(box, 12);
-        add(box, small("日常无需导入。发现缺漏时，可单独选微信或支付宝账单，在本机预览后决定是否补充。"));
-        AlertDialog dialog = new AlertDialog.Builder(host)
+        Sheet dialog = new Sheet.Builder(host)
             .setTitle(month.getMonthValue() + " 月记账情况")
-            .setView(scroll)
-            .setNegativeButton("关闭", null)
-            .setPositiveButton("按需补漏", (item, which) -> host.chooseBill())
+            .setView(box)
+            .setPositiveButton("账单补漏", (item, which) -> host.chooseBill())
             .create();
         actions(box, dialog);
-        showPrivate(dialog);
+        if (quality.waiting() > 0) {
+            pair(box, "待换汇", quality.waiting() + " 笔");
+        }
+        if (gaps.count() > 0) {
+            pair(box, "监听中断", gaps.count() + " 次");
+        }
+        LinearLayout explanation = column();
+        if (quality.gross() > 0) {
+            add(explanation, small("前两项占实付支出的比例。推断可能有误，覆盖率不能反映漏账情况。"));
+            gap(explanation, 12);
+            add(explanation, text(evidence(), 13, INK, true));
+            gap(explanation, 5);
+            add(explanation, small("银行和短信、钱包和账单、订单付款各算一类。配送通知只补店名。"));
+            if (quality.enriched() > 0) {
+                pair(explanation, "配送通知补充商户", quality.enriched() + " 笔");
+            }
+        }
+        connection(explanation);
+        disclosure(box, "分类依据和监听记录", explanation);
+        dialog.show();
     }
 
     private void amountLine(LinearLayout box, String label, long value, int color) {
@@ -279,7 +264,7 @@ final class MonthlyInsights extends Ui {
         }
     }
 
-    private void actions(LinearLayout box, AlertDialog dialog) {
+    private void actions(LinearLayout box, Sheet dialog) {
         if (!liveIssue.isEmpty() || !quiet.isEmpty()) {
             String note = liveIssue.isEmpty() ? "查看钱包来源及最近识别结果" : liveIssue;
             add(box, option(R.drawable.v_shield, "检查记账守护", note, () -> {
@@ -288,19 +273,19 @@ final class MonthlyInsights extends Ui {
             }));
         }
         if (quality.review() > 0) {
-            add(box, option(R.drawable.v_inbox, "处理待核对", "查看所有月份的核对项", () -> {
+            add(box, option(R.drawable.v_inbox, "待核对 " + quality.review() + " 笔", "查看全部月份", () -> {
                 dialog.dismiss();
                 host.openReview(false);
             }));
         }
         if (quality.missing() > 0) {
-            add(box, option(R.drawable.v_question, "查看缺金额的提醒", "所有月份，可能与已入账记录重复", () -> {
+            add(box, option(R.drawable.v_question, "待补金额 " + quality.missing() + " 条", "查看全部月份", () -> {
                 dialog.dismiss();
                 host.openReview(true);
             }));
         }
         if (quality.unassigned() > 0) {
-            add(box, option(R.drawable.v_layers, "查看 " + quality.unassigned() + " 笔待分类", "已计入当月支出，可稍后再整理", () -> {
+            add(box, option(R.drawable.v_layers, "待分类 " + quality.unassigned() + " 笔", "已计入本月支出", () -> {
                 dialog.dismiss();
                 host.openCategory(Categories.UNASSIGNED);
             }));
@@ -316,14 +301,10 @@ final class MonthlyInsights extends Ui {
         heading(page, "消费规律");
         if (!regular.isEmpty()) {
             list(page, regular, false);
-            gap(page, 9);
-            add(page, small("显示当月在至少三天消费过的商户，或最近三次同额且有周期的付款。点开查看明细。"));
         }
         if (!changes.isEmpty()) {
             gap(page, 12);
             list(page, changes, true);
-            gap(page, 9);
-            add(page, small("前三个月在相近日期有同额付款，当月暂未匹配到。可能已经停用，静账不会自动补记。"));
         }
     }
 
@@ -387,10 +368,9 @@ final class MonthlyInsights extends Ui {
             String amount = absent ? "" : "   " + shown(group.amount());
             items[i] = group.merchant() + "\n" + summary(group, absent) + amount;
         }
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle(absent ? "本月未再出现" : "消费规律")
-            .setItems(items, (dialog, index) -> purchases(groups.get(index), absent))
-            .setNegativeButton("关闭", null));
+            .setItems(items, (dialog, index) -> purchases(groups.get(index), absent)));
     }
 
     private void purchases(SpendingPatterns.Group group, boolean absent) {
@@ -403,9 +383,8 @@ final class MonthlyInsights extends Ui {
             labels[index] = STAMP.format(local(row.getTime())) + "    " + amount + "\n" + Categories.label(row);
         }
         String period = recent ? "近三次付款" : month.getMonthValue() + " 月付款";
-        showPrivate(new AlertDialog.Builder(host)
+        showPrivate(new Sheet.Builder(host)
             .setTitle(group.merchant() + " · " + period)
-            .setItems(labels, (dialog, index) -> host.detail(items.get(index)))
-            .setNegativeButton("关闭", null));
+            .setItems(labels, (dialog, index) -> host.detail(items.get(index))));
     }
 }

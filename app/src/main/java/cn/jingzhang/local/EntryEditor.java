@@ -1,9 +1,6 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.app.Dialog;
-import android.app.TimePickerDialog;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -71,7 +68,7 @@ final class EntryEditor extends Ui {
     private boolean saving;
 
     /**
-     * 补记页选择的日期与时间。
+     * 补记页选择的日期。
      */
     private TextView dateButton;
 
@@ -79,6 +76,15 @@ final class EntryEditor extends Ui {
      * 补记页资金账户入口。
      */
     private TextView accountButton;
+
+    /**
+     * 短屏切换收支类型时，让商户入口与分类区域一起更新。
+     */
+    private Runnable refreshDetails;
+    /**
+     * 校验商户规则时能重新打开收起的选填字段。
+     */
+    private TextView detailsButton;
 
     EntryEditor(MainActivity host, Entry original) {
         super(host);
@@ -110,7 +116,7 @@ final class EntryEditor extends Ui {
         }
         root.setBackground(new SoftLight());
         LinearLayout top = row();
-        pad(top, 18, 12);
+        pad(top, 18, compactForm() ? 5 : 12);
         String label = original == null ? "记一笔" : "编辑账目";
         if (needsReview()) {
             label = "核对账目";
@@ -121,8 +127,17 @@ final class EntryEditor extends Ui {
         fit(title, 14, 22);
         fill(top, title);
         if (original == null) {
-            dateButton = pill(shortDate(), GREEN, WHITE, this::quickDate);
-            top.addView(dateButton);
+            dateButton = pill(shortDate(), GREEN, WHITE, () -> pickDate(() -> dateButton.setText(shortDate())));
+            int width = host.getResources().getConfiguration().screenWidthDp;
+            pad(dateButton, 8, 6);
+            fit(dateButton, 10, 13);
+            top.addView(dateButton, dp(Math.min(114, width * 0.28f)), dp(42));
+            gap(top, 6);
+            TextView time = text(CLOCK.format(timestamp), 13, GREEN, true);
+            time.setGravity(Gravity.CENTER);
+            fit(time, 10, 13);
+            top.addView(tap(time, WHITE, 20, () -> pickTime(() -> time.setText(CLOCK.format(timestamp)))),
+                dp(60), dp(42));
         }
         add(root, top);
         ScrollView scroll = new ScrollView(host);
@@ -153,79 +168,161 @@ final class EntryEditor extends Ui {
     }
 
     /**
+     * 小屏保留两行分类和完整键盘的操作空间。
+     */
+    private boolean compactForm() {
+        return host.getResources().getConfiguration().screenHeightDp < 660;
+    }
+
+    /**
      * 补记页直接展示常用分类和金额键盘，支付信息与细分分类仍可展开修改。
      */
     private void quick(LinearLayout root) {
         kinds.setBackground(surface(0xDBE5EBFA, 23));
         pad(kinds, 4, 4);
         add(content, kinds);
-        gap(content, 12);
-        LinearLayout price = card();
-        pad(price, 17, 11);
-        LinearLayout heading = row();
-        fill(heading, text("金额（元）", 14, SUB, true));
-        TextView pay = pill("选账户  ﹀", GREEN, MINT, this::selectAccount);
-        accountButton = pay;
-        heading.addView(pay);
-        add(price, heading);
-        LinearLayout line = row();
-        line.addView(text("¥", 33, INK, true));
-        gap(line, 6);
-        amount = input("0.00", 13);
-        amount.setContentDescription("金额（元）");
-        amount.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        amount.setTextSize(36);
-        amount.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        amount.setShowSoftInputOnFocus(false);
-        amount.setCursorVisible(false);
-        amount.setLongClickable(false);
-        amount.setOnClickListener(view -> hideInput());
-        fill(line, amount);
-        add(price, line);
-        add(content, price);
-        gap(content, 11);
+        int spacing = compactForm() ? 9 : 12;
+        gap(content, spacing);
+        add(content, amountCard());
+        gap(content, spacing);
+        LinearLayout toggle = row();
+        detailsButton = detailsShortcut(toggle);
         categoryBox = shortcuts();
         add(content, categoryBox);
         investment = fundChoice();
         add(content, investment);
-        gap(content, 10);
+        gap(content, 12);
         LinearLayout fields = card();
-        merchant = inline(fields, "商户或商品名称", "选填", Facts.FIELD_LIMIT);
+        merchant = inline(fields, "商户", "商户或对方名称", Facts.FIELD_LIMIT);
+        if (detailsButton != null) {
+            add(fields, remember);
+        }
         rule(fields);
-        note = inline(fields, "个人备注", "选填", Facts.FIELD_LIMIT);
-        add(content, fields);
-        LinearLayout extra = card();
+        note = inline(fields, "备注", "选填", Facts.FIELD_LIMIT);
+        LinearLayout extra = column();
+        rule(extra);
         product = inline(extra, "商品或服务", "选填", Facts.FIELD_LIMIT);
         rule(extra);
         account = inline(extra, "资金账户", "例如现金", 28);
         rule(extra);
         channel = inline(extra, "支付渠道", "选填", 24);
+        LinearLayout fieldEnd = column();
+        rule(fieldEnd);
         extra.setVisibility(View.GONE);
         account.setOnFocusChangeListener((v, active) -> {
             String current = account.getText().toString().trim();
-            pay.setText(current.isEmpty() ? "选账户  ﹀" : current + "  ﹀");
+            accountButton.setText(current.isEmpty() ? "选账户  ﹀" : current + "  ﹀");
         });
-        pay.setMaxWidth(dp(173));
-        pay.setMaxLines(1);
-        pay.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        add(content, extra);
-        add(content, pill("商品、账户与支付渠道  ﹀", GREEN, 0, () -> {
-            hideInput();
-            extra.setVisibility(extra.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-        }));
-        chooseKind(Entry.Kind.EXPENSE);
+        add(fields, extra);
+        add(fields, fieldEnd);
+        toggle.setMinimumHeight(dp(46));
+        toggle.setGravity(Gravity.CENTER);
+        TextView more = text("商品与支付信息", 13, GREEN, true);
+        toggle.addView(more);
+        gap(toggle, 3);
+        View arrow = glyph(R.drawable.v_down, GREEN, 17);
+        toggle.addView(arrow);
+        LinearLayout dock = column();
         LinearLayout keys = new EntryPad(host, amount).keyboard(this::save);
+        LinearLayout actions = row();
+        TextView total = pill("", GREEN, WHITE, toggle::performClick);
+        total.setMinHeight(dp(50));
+        fit(total, 10, 16);
+        actions.addView(total, new LinearLayout.LayoutParams(0, WRAP, 1.6f));
+        gap(actions, 10);
+        fill(actions, primary("保存", this::save));
+        actions.setVisibility(View.GONE);
+        add(dock, keys);
+        add(dock, actions);
+        amount.setOnClickListener(view -> {
+            if (extra.getVisibility() == View.VISIBLE) {
+                toggle.performClick();
+            } else {
+                hideInput();
+            }
+        });
+        refreshDetails = () -> showDetails(fields, extra, fieldEnd);
+        add(fieldEnd, tap(toggle, 0, 12, () -> {
+            hideInput();
+            boolean expand = extra.getVisibility() != View.VISIBLE;
+            extra.setVisibility(expand ? View.VISIBLE : View.GONE);
+            refreshDetails.run();
+            more.setText(expand ? "收起" : "商品与支付信息");
+            arrow.setRotation(expand ? 180f : 0f);
+            keys.setVisibility(expand ? View.GONE : View.VISIBLE);
+            actions.setVisibility(expand ? View.VISIBLE : View.GONE);
+            if (expand) {
+                String value = amount.getText().toString();
+                total.setText(String.format(Locale.CHINA, "¥ %s   ⌃", value.isEmpty() ? "0.00" : value));
+                total.setContentDescription("修改金额，" + total.getText());
+                fields.post(() -> fields.requestRectangleOnScreen(
+                    new android.graphics.Rect(0, 0, fields.getWidth(), fields.getHeight() + dp(12)), true));
+            } else {
+                content.post(() -> ((ScrollView) content.getParent()).scrollTo(0, 0));
+            }
+        }));
+        add(content, fields);
+        gap(content, 12);
+        chooseKind(Entry.Kind.EXPENSE);
         int height = host.getResources().getConfiguration().screenHeightDp;
         if (height < FIXED_PAD_MIN_HEIGHT) {
-            add(content, keys);
+            add(content, dock);
             gap(content, 12);
         } else {
-            pad(keys, 17, 9);
-            add(root, keys);
-            watchKeyboard(root, keys, height);
+            dock.setBackgroundColor(PAPER);
+            pad(dock, 17, compactForm() ? 6 : 10);
+            add(root, dock);
+            watchKeyboard(root, dock, height);
         }
         root.setFocusableInTouchMode(true);
         root.requestFocus();
+    }
+
+    /**
+     * 右侧固定保留账户入口，剩余宽度优先显示金额。
+     */
+    private LinearLayout amountCard() {
+        LinearLayout price = card();
+        pad(price, 16, compactForm() ? 5 : 11);
+        LinearLayout line = row();
+        line.addView(text("¥", 27, INK, true));
+        gap(line, 5);
+        amount = input("0.00", 13);
+        amount.setContentDescription("金额（元）");
+        amount.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        amount.setTextSize(32);
+        amount.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        amount.setShowSoftInputOnFocus(false);
+        amount.setCursorVisible(false);
+        amount.setLongClickable(false);
+        fill(line, amount);
+        gap(line, 6);
+        accountButton = pill("选账户  ﹀", GREEN, MINT, this::selectAccount);
+        line.addView(accountButton);
+        add(price, line);
+        accountButton.setMaxWidth(dp(host.getResources().getConfiguration().screenWidthDp * 0.42f));
+        accountButton.setMaxLines(1);
+        accountButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return price;
+    }
+
+    /**
+     * 支出和退款可从快捷分类展开字段。收入和转账没有分类行，保留表单内的入口。
+     */
+    private void showDetails(View fields, View extra, View fieldEnd) {
+        boolean folded = detailsButton != null && categoryBox.getVisibility() == View.VISIBLE;
+        boolean expanded = extra.getVisibility() == View.VISIBLE;
+        fields.setVisibility(folded && !expanded ? View.GONE : View.VISIBLE);
+        fieldEnd.setVisibility(folded ? View.GONE : View.VISIBLE);
+        if (detailsButton != null) {
+            String name = merchant.getText().toString().trim();
+            if (name.isEmpty()) {
+                name = note.getText().toString().trim();
+            }
+            String label = name.isEmpty() ? "商户与备注" : name;
+            detailsButton.setText(expanded ? "收起详情  ⌃" : label + "  ﹀");
+            detailsButton.setContentDescription(expanded ? "收起详情" : "商户、备注、商品与支付信息");
+        }
     }
 
     /**
@@ -289,27 +386,48 @@ final class EntryEditor extends Ui {
             }
         }
         String[] names = accounts.toArray(new String[0]);
-        showPrivate(new AlertDialog.Builder(host).setTitle("资金账户")
+        showPrivate(new Sheet.Builder(host).setTitle("资金账户")
             .setItems(names, (d, index) -> {
                 account.setText(index == 0 ? "" : names[index]);
                 accountButton.setText(index == 0 ? "选账户  ﹀" : names[index] + "  ﹀");
-            }).setNegativeButton("关闭", null));
+            }));
+    }
+
+    /**
+     * 放不下完整的常用字段时，在分类下保留固定入口，避免金额键盘遮住半行商户名。
+     */
+    private TextView detailsShortcut(LinearLayout toggle) {
+        android.content.res.Configuration screen = host.getResources().getConfiguration();
+        int fullHeight = 820 + Math.round(Math.max(0, screen.fontScale - 1f) * 180);
+        if (screen.screenHeightDp >= fullHeight || screen.screenHeightDp < FIXED_PAD_MIN_HEIGHT) {
+            return null;
+        }
+        TextView button = single("商户与备注  ﹀", 13, GREEN, true);
+        button.setMinHeight(dp(42));
+        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        return tap(button, 0, 12, toggle::performClick);
     }
 
     private LinearLayout shortcuts() {
         LinearLayout box = card();
         LinearLayout grid = column();
         add(box, grid);
-        category = text("细分分类", 13, GREEN, true);
+        category = text("细分分类  ›", 13, GREEN, true);
         remember = new CheckBox(host);
         remember.setText("记住商户分类");
         remember.setTextColor(SUB);
         remember.setTextSize(12);
         LinearLayout detail = row();
         fill(detail, tap(category, 0, 12, () -> new CategoryDialogs(host).pick(path -> setPath(grid, path))));
-        detail.addView(remember);
-        detail.setVisibility(View.GONE);
-        category.setMinHeight(dp(36));
+        if (detailsButton == null) {
+            detail.addView(remember);
+            detail.setVisibility(View.GONE);
+        } else {
+            fit(category, 10, 13);
+            gap(detail, 4);
+            fill(detail, detailsButton);
+        }
+        category.setMinHeight(dp(detailsButton == null ? 36 : 42));
         category.setGravity(Gravity.CENTER_VERTICAL);
         add(box, detail);
         populate(grid);
@@ -333,8 +451,9 @@ final class EntryEditor extends Ui {
                 }
                 LinearLayout item = column();
                 item.setGravity(Gravity.CENTER);
-                pad(item, 0, 6);
-                item.addView(picture(icon, color, selected ? GREEN : tint(color), 37, 20), dp(37), dp(37));
+                pad(item, 0, compactForm() ? 3 : 5);
+                int side = compactForm() ? 33 : 37;
+                item.addView(picture(icon, color, selected ? GREEN : tint(color), side, 20), dp(side), dp(side));
                 gap(item, 4);
                 center(item, names[index], 13, selected ? GREEN : INK, selected);
                 item.setSelected(selected);
@@ -353,30 +472,59 @@ final class EntryEditor extends Ui {
     private void setPath(LinearLayout grid, String path) {
         categoryChosen = true;
         Categories.assign(draft, path, PurchaseDetails.USER);
-        category.setText(Categories.label(draft));
-        category.setCompoundDrawablesWithIntrinsicBounds(0, 0, R.drawable.v_next, 0);
+        category.setText(String.format(Locale.CHINA, "%s  ›", Categories.label(draft)));
         ((View) category.getParent()).setVisibility(View.VISIBLE);
         remember.setVisibility(draft.getKind() == Entry.Kind.EXPENSE ? View.VISIBLE : View.GONE);
         populate(grid);
     }
 
-    private void quickDate() {
-        new DatePickerDialog(host, (view, year, month, day) -> {
-            timestamp = LocalDateTime.of(year, month + 1, day, timestamp.getHour(), timestamp.getMinute());
-            dateButton.setText(shortDate());
-            new TimePickerDialog(host, (v, hour, minute) -> {
-                timestamp = timestamp.withHour(hour).withMinute(minute);
-                dateButton.setText(shortDate());
-            }, timestamp.getHour(), timestamp.getMinute(), true).show();
-        }, timestamp.getYear(), timestamp.getMonthValue() - 1, timestamp.getDayOfMonth()).show();
+    /**
+     * 分开选择日期与时间，避免只改一天也要再确认一次时钟。
+     */
+    private void pickDate(Runnable refresh) {
+        LedgerPeriod current = new LedgerPeriod(LedgerPeriod.Unit.DAY, timestamp.toLocalDate());
+        new PeriodPicker(host, current, selected -> {
+            timestamp = LocalDateTime.of(selected.anchor(), timestamp.toLocalTime());
+            refresh.run();
+        }).show(true, false);
+    }
+
+    private void pickTime(Runnable refresh) {
+        LinearLayout clocks = row();
+        clocks.setGravity(Gravity.CENTER);
+        android.widget.NumberPicker hour = dial(23, timestamp.getHour());
+        android.widget.NumberPicker minute = dial(59, timestamp.getMinute());
+        clocks.addView(hour);
+        clocks.addView(text("时", 15, SUB, true));
+        gap(clocks, 20);
+        clocks.addView(minute);
+        clocks.addView(text("分", 15, SUB, true));
+        new Sheet.Builder(host).setTitle("交易时间").setView(clocks)
+            .setPositiveButton("确定", (item, which) -> {
+                timestamp = timestamp.withHour(hour.getValue()).withMinute(minute.getValue()).withSecond(0).withNano(0);
+                refresh.run();
+            }).show();
+    }
+
+    /**
+     * 使用 24 小时制，单个数字补零。
+     */
+    private android.widget.NumberPicker dial(int max, int value) {
+        android.widget.NumberPicker picker = new android.widget.NumberPicker(host);
+        picker.setMinValue(0);
+        picker.setMaxValue(max);
+        picker.setFormatter(number -> String.format(Locale.CHINA, "%02d", number));
+        picker.setValue(value);
+        picker.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        return picker;
     }
 
     private String shortDate() {
-        String day = timestamp.getMonthValue() + " 月 " + timestamp.getDayOfMonth() + " 日";
-        if (host.getResources().getConfiguration().screenWidthDp < NARROW_WIDTH) {
-            return day;
+        int year = java.time.LocalDate.now(ZONE).getYear();
+        if (timestamp.getYear() != year) {
+            return timestamp.getYear() + "/" + timestamp.getMonthValue() + "/" + timestamp.getDayOfMonth();
         }
-        return day + "  " + CLOCK.format(timestamp);
+        return timestamp.getMonthValue() + "月" + timestamp.getDayOfMonth() + "日";
     }
 
     private boolean needsReview() {
@@ -392,7 +540,7 @@ final class EntryEditor extends Ui {
             gap(content, 11);
             mergePrompt();
         }
-        kinds.setBackground(surface(PAPER, 14));
+        kinds.setBackground(surface(0xDBE5EBFA, 23));
         pad(kinds, 4, 4);
         add(content, kinds);
         investment = fundChoice();
@@ -421,34 +569,37 @@ final class EntryEditor extends Ui {
             add(content, small("原价 " + yuan(details.original()) + "   ·   优惠 " + yuan(details.discount())
                 + "   ·   仅统计实付"));
         }
-        merchant = field("商户 / 对方", "未提供，可选填", draft.getMerchant(), Facts.FIELD_LIMIT);
-        product = field("商品或服务", "例如午餐套餐、视频会员", details.product(), Facts.FIELD_LIMIT);
         categoryBox = categoryRow();
         add(content, categoryBox);
-        note = field("个人备注", "选填，例如周末和家人聚餐", details.note(), Facts.FIELD_LIMIT);
+        gap(content, 12);
+        LinearLayout purpose = card();
+        merchant = inline(purpose, "商户", "商户或对方", Facts.FIELD_LIMIT);
+        merchant.setText(draft.getMerchant());
+        rule(purpose);
+        product = inline(purpose, "商品或服务", "选填", Facts.FIELD_LIMIT);
+        product.setText(details.product());
+        rule(purpose);
+        note = inline(purpose, "个人备注", "选填", Facts.FIELD_LIMIT);
+        note.setText(details.note());
+        add(content, purpose);
         chooseKind(draft.getKind());
+        gap(content, 12);
+        LinearLayout payment = card();
         if (draft.getFunding() == null) {
-            account = field("资金账户", "如招商银行信用卡，仅填尾号", draft.getAccount(), 28);
+            account = inline(payment, "资金账户", "银行卡仅填尾号", 28);
+            account.setText(draft.getAccount());
+            rule(payment);
         }
-        channel = field("支付渠道", "如微信支付或支付宝", draft.getChannel(), 24);
-        dates();
-        if (original != null) {
-            gap(content, 14);
-            String extra = original.getPlatform().isEmpty() ? "" : "下单平台  ·  " + original.getPlatform() + "\n";
-            add(content, small(extra + "记录来源  ·  " + original.sourceNames()));
-            boolean order = original.from(Source.Family.ORDER) && original.sources().size() > 1;
-            if (order && original.expense() > 0) {
-                add(content, small("订单和付款凭证已合并，实付只计一次。"));
-            }
-            evidence("时间依据", original.timeBasis());
-            evidence("消费场景", details.scene());
-            evidence("商户来源", details.merchantSource());
-            evidence("订单关联", details.deliveryBasis());
-            evidence("商品来源", details.productSource());
-            if (!original.pending()) {
-                relatedText();
-            }
+        channel = inline(payment, "支付渠道", "选填", 24);
+        channel.setText(draft.getChannel());
+        rule(payment);
+        dates(payment);
+        add(content, payment);
+        if (!original.pending()) {
+            relatedText();
         }
+        gap(content, 12);
+        sourceDetails(details);
         gap(content, 22);
     }
 
@@ -509,6 +660,9 @@ final class EntryEditor extends Ui {
         }
         boolean useCategory = chosen == Entry.Kind.EXPENSE || chosen == Entry.Kind.REFUND;
         categoryBox.setVisibility(useCategory ? View.VISIBLE : View.GONE);
+        if (refreshDetails != null) {
+            refreshDetails.run();
+        }
         investment.setVisibility(chosen == Entry.Kind.TRANSFER ? View.VISIBLE : View.GONE);
         boolean expense = chosen == Entry.Kind.EXPENSE;
         remember.setVisibility(expense && categoryChosen ? View.VISIBLE : View.GONE);
@@ -517,63 +671,91 @@ final class EntryEditor extends Ui {
     /**
      * 只展示有证据的交易细节。
      */
-    private void evidence(String label, String value) {
+    private void sourceDetails(PurchaseDetails details) {
+        LinearLayout box = card();
+        LinearLayout data = column();
+        pair(data, "记录来源", original.sourceNames());
+        if (!original.getPlatform().isEmpty()) {
+            pair(data, "下单平台", original.getPlatform());
+        }
+        boolean order = original.from(Source.Family.ORDER) && original.sources().size() > 1;
+        if (order && original.expense() > 0) {
+            add(data, small("订单和付款凭证已合并，实付只计一次。"));
+        }
+        evidence(data, "时间依据", original.timeBasis());
+        evidence(data, "消费场景", details.scene());
+        evidence(data, "商户来源", details.merchantSource());
+        evidence(data, "订单关联", details.deliveryBasis());
+        evidence(data, "商品来源", details.productSource());
+        disclosure(box, "识别依据", data);
+        add(content, box);
+    }
+
+    private void evidence(LinearLayout parent, String label, String value) {
         if (!value.isEmpty()) {
-            gap(content, 5);
-            add(content, small(label + "  ·  " + value));
+            rule(parent);
+            pair(parent, label, value);
         }
     }
 
+    /**
+     * 分类和依据放在同一张卡里，用户选择后才出现记住商户的选项。
+     */
     private LinearLayout categoryRow() {
         LinearLayout box = column();
-        gap(box, 13);
+        gap(box, 12);
+        LinearLayout card = card();
         LinearLayout line = row();
-        pad(line, 14, 13);
-        fill(line, text("分类", 15, INK, true));
+        pad(line, 0, 10);
+        LinearLayout label = column();
+        add(label, text("分类", 14, INK, true));
+        String reason = draft.details().basis();
+        basis = small("依据 · " + reason);
+        basis.setPadding(0, dp(4), 0, 0);
+        if (draft.needsCategory() || reason.isEmpty()) {
+            basis.setVisibility(View.GONE);
+        }
+        add(label, basis);
+        fill(line, label);
+        gap(line, 8);
         category = text(Categories.label(draft), 15, GREEN, true);
-        category.setMaxWidth(dp(200));
+        category.setMaxWidth(dp(host.getResources().getConfiguration().screenWidthDp * 0.48f));
+        category.setGravity(Gravity.END);
         line.addView(category);
         gap(line, 3);
         line.addView(glyph(R.drawable.v_next, SUB, 16));
-        add(box, tap(line, MINT, 14, () -> new CategoryDialogs(host).pick(path -> {
+        line.setMinimumHeight(dp(48));
+        add(card, tap(line, 0, 14, () -> new CategoryDialogs(host).pick(path -> {
             categoryChosen = true;
             Categories.assign(draft, path, PurchaseDetails.USER);
             category.setText(Categories.label(draft));
-            basis.setText("由你选择，保存后保留这个分类");
+            basis.setVisibility(View.GONE);
             remember.setVisibility(draft.getKind() == Entry.Kind.EXPENSE ? View.VISIBLE : View.GONE);
         })));
-        gap(box, 6);
-        String reason = draft.details().basis();
-        boolean unknown = draft.needsCategory() || reason.isEmpty();
-        basis = small(unknown ? "可选择分类，信息不足时留待整理" : "分类依据  ·  " + reason);
-        add(box, basis);
         remember = new CheckBox(host);
-        remember.setText("记住这个商户，以后自动归到此类");
+        remember.setText("记住这个商户的分类");
         remember.setTextColor(GREEN);
         remember.setTextSize(14);
-        add(box, remember);
+        add(card, remember);
+        add(box, card);
         return box;
     }
 
-    private void dates() {
-        gap(content, 15);
-        add(content, text("交易时间", 13, SUB, true));
-        gap(content, 7);
+    private void dates(LinearLayout payment) {
         LinearLayout pick = row();
-        TextView day = text(DATE.format(timestamp), 14, GREEN, true);
+        TextView day = single(DATE.format(timestamp), 14, GREEN, true);
+        day.setGravity(Gravity.CENTER);
+        day.setMinHeight(dp(48));
+        fit(day, 10, 14);
         TextView time = text(CLOCK.format(timestamp), 14, GREEN, true);
-        pad(day, 15, 14);
-        pad(time, 20, 14);
-        fill(pick, tap(day, PAPER, 14, () -> new DatePickerDialog(host, (view, year, month, date) -> {
-            timestamp = LocalDateTime.of(year, month + 1, date, timestamp.getHour(), timestamp.getMinute());
-            day.setText(DATE.format(timestamp));
-        }, timestamp.getYear(), timestamp.getMonthValue() - 1, timestamp.getDayOfMonth()).show()));
-        gap(pick, 12);
-        pick.addView(tap(time, PAPER, 14, () -> new TimePickerDialog(host, (view, hour, minute) -> {
-            timestamp = timestamp.withHour(hour).withMinute(minute).withSecond(0).withNano(0);
-            time.setText(CLOCK.format(timestamp));
-        }, timestamp.getHour(), timestamp.getMinute(), true).show()));
-        add(content, pick);
+        time.setGravity(Gravity.CENTER);
+        time.setMinHeight(dp(48));
+        pick.addView(text("交易时间", 14, INK, true));
+        gap(pick, 8);
+        fill(pick, tap(day, 0, 14, () -> pickDate(() -> day.setText(DATE.format(timestamp)))));
+        gap(pick, 4);
+        pick.addView(tap(time, 0, 14, () -> pickTime(() -> time.setText(CLOCK.format(timestamp)))));
+        add(payment, pick);
     }
 
     private void mergePrompt() {
@@ -588,10 +770,10 @@ final class EntryEditor extends Ui {
             if (Objects.equals(row.getCents(), original.getCents()) && compatible) {
                 String target = title(row) + "  " + yuan(row.getCents()) + "  " + STAMP.format(local(row.getTime()));
                 String outcome = row.investment() ? "合并为同一笔基金定投，不计入消费。" : "合并后只统计一次。";
-                add(content, option(R.drawable.v_layers, "合并到已有账目", target, () -> new AlertDialog.Builder(host)
+                add(content, option(R.drawable.v_layers, "合并到已有账目", target, () -> new Sheet.Builder(host)
                     .setTitle("确定是同一笔？")
                     .setMessage(outcome + "\n" + target)
-                    .setNegativeButton("取消", null)
+
                     .setPositiveButton("合并", (d, i) -> {
                         host.ledger().resolve(original, row, host::message);
                         dialog.dismiss();
@@ -666,7 +848,7 @@ final class EntryEditor extends Ui {
             host.message(message);
             if (LedgerApp.SAVED.equals(message)) {
                 if (original == null) {
-                    host.selectMonth(java.time.YearMonth.from(timestamp));
+                    host.reveal(timestamp.toLocalDate());
                 }
                 dialog.dismiss();
             }
@@ -680,6 +862,9 @@ final class EntryEditor extends Ui {
         String name = Facts.shortField(merchant.getText().toString());
         boolean learn = remember.isChecked() && draft.getKind() == Entry.Kind.EXPENSE;
         if (learn && Categories.merchantKey(name).isEmpty()) {
+            if (!merchant.isShown() && detailsButton != null) {
+                detailsButton.performClick();
+            }
             merchant.setError("请填写具体商户，或取消勾选记住商户");
             merchant.requestFocus();
             return false;
@@ -730,10 +915,17 @@ final class EntryEditor extends Ui {
             host.message("请先取消合并，再选择要移除的记录");
             return;
         }
-        new AlertDialog.Builder(host)
+        LinearLayout prompt = column();
+        add(prompt, text(title(original), 15, INK, true));
+        pair(prompt, original.getKind().caption(), amount(original));
+        rule(prompt);
+        pair(prompt, "交易时间", STAMP.format(local(original.getTime())));
+        gap(prompt, 8);
+        add(prompt, small("仅从静账移除，保留防重复识别码，不影响原支付平台账单。"));
+        new Sheet.Builder(host)
             .setTitle("移除这笔记录？")
-            .setMessage("从本机账本移除，保留防重复识别码。原支付平台的账单不受影响。")
-            .setNegativeButton("取消", null)
+            .setView(prompt)
+
             .setPositiveButton("确认移除", (d, i) -> {
                 host.ledger().resolve(original, null, host::message);
                 dialog.dismiss();

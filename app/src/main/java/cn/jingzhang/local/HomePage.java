@@ -26,7 +26,7 @@ final class HomePage extends Ui {
     /**
      * 首页默认展示的明细数。
      */
-    private static final int RECENT = 3;
+    private static final int RECENT = 4;
 
     /**
      * 授权状态取自系统和本机开关。
@@ -60,18 +60,14 @@ final class HomePage extends Ui {
         LinearLayout overview = row();
         pad(overview, 16, 17);
         overview.setMinimumHeight(dp(87));
-        String caption = today.getMonthValue() + " 月净支出";
+        String caption = today.getMonthValue() + " 月净支出" + (month.estimated() ? " · 含估算" : "");
         metricColumn(overview, caption, shown(month.net()), 22);
         metricDivider(overview);
         gap(overview, 17);
         metricColumn(overview, "本月收入", shown(month.income()), 22);
         overview.addView(glyph(R.drawable.v_next, SUB, 18));
         add(page, tap(overview, 0xF5FFFFFF, 23, () -> host.summary(YearMonth.from(today))));
-        if (month.estimated()) {
-            gap(page, 6);
-            add(page, small("收支含按参考汇率折算的金额"));
-        }
-        if (!connected) {
+        if (!connected && options.enabled()) {
             issue(page);
         }
         gap(page, 14);
@@ -113,38 +109,30 @@ final class HomePage extends Ui {
         pad(prompt, 14, 13);
         prompt.addView(glyph(R.drawable.v_bell, AMBER, 18));
         gap(prompt, 8);
-        String message = "自动记账已暂停，仍可手动记账";
-        if (options.enabled()) {
-            message = options.access() ? "通知监听断开，新付款可能漏记" : "允许通知使用权后才能识别付款";
-        }
+        String message = options.access() ? "通知监听断开" : "等待通知授权";
         fill(prompt, text(message, 13, AMBER, false));
         gap(prompt, 5);
-        prompt.addView(text(options.enabled() ? "排查" : "开启", 13, AMBER, true));
+        prompt.addView(text("排查", 13, AMBER, true));
         prompt.addView(glyph(R.drawable.v_next, AMBER, 14));
-        add(page, tap(prompt, SAND, 18, () -> {
-            if (options.enabled()) {
-                host.open(MainActivity.DIAGNOSE);
-            } else {
-                host.switchAutomatic();
-            }
-        }));
+        add(page, tap(prompt, SAND, 18, () -> host.open(MainActivity.DIAGNOSE)));
     }
 
     private void hero(LinearLayout page) {
         int height = host.getResources().getConfiguration().screenHeightDp;
-        int size = Math.min(152, Math.max(94, height - 681));
+        int size = Math.min(110, Math.max(58, height - 702));
         LinearLayout area = column();
         area.setGravity(Gravity.CENTER);
-        gap(area, height >= TALL ? 25 : 13);
+        gap(area, height >= TALL ? 12 : 5);
         star(area, size);
-        gap(area, 12);
-        String label = day.refunds() != 0 ? "今日净支出" : "今天花了";
+        gap(area, 6);
+        String label = day.refunds() != 0 ? "今日净支出" : "今日支出";
         LinearLayout amount = row();
         amount.setGravity(Gravity.CENTER);
         amount.setBaselineAligned(true);
-        amount.addView(text(label, 22, INK, true));
+        amount.addView(text(label, 18, INK, true));
         gap(amount, 7);
-        TextView figure = single(shown(day.net()), 38, INK, true);
+        String prefix = day.estimated() && !host.masked() ? "≈" : "";
+        TextView figure = single(prefix + shown(day.net()), 38, INK, true);
         int width = host.getResources().getConfiguration().screenWidthDp;
         figure.setMaxWidth(dp(Math.max(width - 157, 130)));
         fit(figure, 13, 38);
@@ -152,7 +140,7 @@ final class HomePage extends Ui {
         add(area, amount);
         gap(area, 4);
         center(area, headline(day, options.summaries(), host.masked()) + "  ›", 15, GREEN, true);
-        gap(area, height >= TALL ? 34 : 21);
+        gap(area, height >= TALL ? 22 : 16);
         add(page, tap(area, Color.TRANSPARENT, 30, () -> {
             if (day.rows().isEmpty() || host.masked()) {
                 openMonth();
@@ -168,11 +156,10 @@ final class HomePage extends Ui {
      * 只依据已分类的付款计算占比，未分类项不会被猜成餐饮或购物。
      */
     static String headline(LedgerStats day, boolean allowed, boolean hidden) {
-        if (day.rows().isEmpty()) {
-            return "今天还没有入账，查看账本";
+        if (day.rows().isEmpty() || hidden) {
+            return "查看当月账本";
         }
-        boolean privateView = !allowed || hidden;
-        if (privateView || !day.hasActivity()) {
+        if (!allowed || !day.hasActivity()) {
             return "查看今日 " + day.rows().size() + " 笔流水";
         }
         List<Map.Entry<String, Long>> categories = day.distribution(false);
@@ -184,28 +171,28 @@ final class HomePage extends Ui {
             return day.unclassified() + " 笔消费待分类";
         }
         if (categories.size() == 1) {
-            return "今天有 " + day.purchases() + " 笔" + top.getKey() + "消费";
+            return top.getKey() + "  ·  " + day.purchases() + " 笔";
         }
-        return top.getKey() + "占今日付款的 " + LedgerStats.percent(top.getValue(), day.expense());
+        return top.getKey() + "占实付 " + LedgerStats.percent(top.getValue(), day.expense());
     }
 
     private void todayCard(LinearLayout page) {
         LinearLayout card = card();
         LinearLayout title = row();
         title.setMinimumHeight(dp(51));
-        fill(title, text("今日流水", 16, INK, true));
+        boolean earlier = day.rows().isEmpty() && !month.rows().isEmpty();
+        List<Entry> rows = earlier ? month.rows() : day.rows();
+        fill(title, text(earlier ? "本月最近流水" : "今日流水", 16, INK, true));
         if (pending > 0) {
             title.addView(pill(pending + " 笔待核对  ›", AMBER, SAND, () -> host.openReview(false)));
         } else {
             title.addView(pill("看账本  ›", GREEN, Color.TRANSPARENT, this::openMonth));
         }
         add(card, title);
-        int count = day.rows().size();
+        int count = rows.size();
         if (count == 0) {
-            gap(card, 13);
-            center(card, "今天还没有流水", 16, INK, true);
-            gap(card, 7);
-            center(card, "核对过的收支会显示在这里", 13, SUB, false);
+            gap(card, 14);
+            center(card, "今天暂无流水", 15, SUB, false);
             gap(card, 18);
             add(card, pill("手动记一笔", GREEN, MINT, () -> host.editor(null)));
             gap(card, 11);
@@ -214,9 +201,9 @@ final class HomePage extends Ui {
             if (i > 0) {
                 rule(card);
             }
-            add(card, transaction(day.rows().get(i), false));
+            add(card, transaction(rows.get(i), earlier));
         }
-        if (count > RECENT) {
+        if (!earlier && count > RECENT) {
             rule(card);
             add(card, pill("查看今天全部 " + count + " 笔", GREEN, WHITE, () -> host.dayEntries(today)));
         }

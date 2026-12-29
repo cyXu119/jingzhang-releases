@@ -1,6 +1,5 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -11,8 +10,6 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.Window;
-import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -66,6 +63,15 @@ class Ui {
     static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("M月d日 HH:mm", Locale.CHINA);
     static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA);
 
+    /**
+     * 跨日凭证显示完整日期，核对时间显示到秒。
+     */
+    private static final DateTimeFormatter PROOF_DATE = DateTimeFormatter.ofPattern("yyyy.M.d", Locale.CHINA);
+    /**
+     * 同一分钟内的多次付款需用秒区分。
+     */
+    private static final DateTimeFormatter PROOF_TIME = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.CHINA);
+
     final MainActivity host;
 
     Ui(MainActivity host) {
@@ -75,15 +81,11 @@ class Ui {
     /**
      * 分类与导出对话框和账本使用相同的截屏保护。
      */
-    AlertDialog showPrivate(AlertDialog.Builder builder) {
+    Sheet showPrivate(Sheet.Builder builder) {
         return showPrivate(builder.create());
     }
 
-    AlertDialog showPrivate(AlertDialog dialog) {
-        Window window = dialog.getWindow();
-        if (host.ledger().options().privateMode() && window != null) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        }
+    Sheet showPrivate(Sheet dialog) {
         dialog.show();
         return dialog;
     }
@@ -421,11 +423,11 @@ class Ui {
     /**
      * 三列汇总使用居中布局，窄屏根据最短列的宽度缩小文字。
      */
-    void centeredMetric(LinearLayout parent, String label, String value, int size) {
+    LinearLayout centeredMetric(LinearLayout parent, String label, String value, int size) {
         if (parent.getChildCount() > 0) {
             metricDivider(parent);
         }
-        metricColumn(parent, label, value, size, Gravity.CENTER_HORIZONTAL);
+        return metricColumn(parent, label, value, size, Gravity.CENTER_HORIZONTAL);
     }
 
     void metricDivider(LinearLayout parent) {
@@ -434,7 +436,7 @@ class Ui {
         parent.addView(divider, Math.max(1, dp(0.7f)), dp(33));
     }
 
-    private void metricColumn(LinearLayout parent, String label, String value, int size, int alignment) {
+    private LinearLayout metricColumn(LinearLayout parent, String label, String value, int size, int alignment) {
         LinearLayout box = column();
         TextView caption = single(label, 13, SUB, false);
         caption.setGravity(alignment);
@@ -445,6 +447,7 @@ class Ui {
         fit(number, 9, size);
         box.addView(number, FILL, dp(size + 8));
         fill(parent, box);
+        return box;
     }
 
     /**
@@ -541,6 +544,81 @@ class Ui {
     }
 
     /**
+     * 列表整行可点，方框只展示勾选状态，不消费触摸事件。
+     */
+    View selectionMark(boolean active) {
+        android.widget.CheckBox tick = new android.widget.CheckBox(host);
+        tick.setChecked(active);
+        tick.setButtonTintList(ColorStateList.valueOf(active ? GREEN : SUB));
+        tick.setFocusable(false);
+        tick.setClickable(false);
+        tick.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return tick;
+    }
+
+    /**
+     * 同一来源名和通用的支付渠道不重复展示，跨日时额外保留已入账日期。
+     */
+    void proofRow(LinearLayout box, Entry entry, boolean pending, boolean differentDay) {
+        gap(box, 8);
+        LinearLayout line = row();
+        TextView state = text(pending ? "待核对" : "已入账", 12, pending ? AMBER : SUCCESS, true);
+        state.setBackground(surface(pending ? SAND : PALE, 8));
+        pad(state, 6, 4);
+        line.addView(state);
+        gap(line, 8);
+        String source = entry.sourceNames();
+        String merchant = title(entry);
+        boolean distinct = !merchant.equals(source) && !merchant.equals(source + " · " + entry.getKind().caption());
+        boolean showName = distinct && !host.masked();
+        if (showName && !Categories.merchantKey(entry.getMerchant()).isEmpty()) {
+            source += " · " + merchant;
+        }
+        fill(line, text(source, 13, INK, false));
+        gap(line, 6);
+        String date = differentDay ? PROOF_DATE.format(local(entry.getTime())) + "\n" : "";
+        TextView time = text(date + PROOF_TIME.format(local(entry.getTime())), 12, SUB, false);
+        time.setGravity(Gravity.END);
+        line.addView(time);
+        add(box, line);
+    }
+
+    /**
+     * 次要说明按需展开，风险提示、待处理状态和主要操作始终留在外面。
+     */
+    void disclosure(LinearLayout parent, String title, View details) {
+        LinearLayout line = row();
+        line.setMinimumHeight(dp(46));
+        fill(line, text(title, 13, GREEN, true));
+        View arrow = glyph(R.drawable.v_down, GREEN, 17);
+        line.addView(arrow);
+        details.setVisibility(View.GONE);
+        line.setContentDescription("展开" + title);
+        add(parent, tap(line, Color.TRANSPARENT, 12, () -> {
+            boolean open = details.getVisibility() == View.GONE;
+            details.setVisibility(open ? View.VISIBLE : View.GONE);
+            arrow.setRotation(open ? 180f : 0f);
+            line.setContentDescription((open ? "收起" : "展开") + title);
+            if (open) {
+                details.post(() -> details.requestRectangleOnScreen(
+                    new android.graphics.Rect(0, 0, details.getWidth(), details.getHeight()), false));
+            }
+        }));
+        add(parent, details);
+    }
+
+    /**
+     * 优先展示具体细分类，避免把上下级名称直接连成一串。
+     */
+    static String conciseCategory(Entry entry) {
+        if (entry.getKind() != Entry.Kind.EXPENSE) {
+            return entry.getKind().caption();
+        }
+        String part = entry.details().subcategory();
+        return entry.needsCategory() || part.isEmpty() ? Categories.label(entry) : part;
+    }
+
+    /**
      * 在首页、账本和分析下钻中复用相同的交易样式。
      */
     View transaction(Entry entry, boolean withDate) {
@@ -564,10 +642,12 @@ class Ui {
             tone = 0xFF734CAA;
             icon = R.drawable.v_coffee;
         }
-        FrameLayout image = picture(icon, tone, tint(tone), 41, 21);
-        image.setBackground(surface(tint(tone), 14));
-        line.addView(image, dp(41), dp(41));
-        gap(line, 11);
+        boolean narrow = host.getResources().getConfiguration().screenWidthDp < NARROW_WIDTH;
+        int side = narrow ? 34 : 41;
+        FrameLayout image = picture(icon, tone, tint(tone), side, narrow ? 18 : 21);
+        image.setBackground(surface(tint(tone), narrow ? 12 : 14));
+        line.addView(image, dp(side), dp(side));
+        gap(line, narrow ? 8 : 11);
         LinearLayout captions = column();
         String name = title(entry);
         add(captions, single(name, 15, INK, true));
@@ -581,21 +661,31 @@ class Ui {
         }
         gap(captions, 5);
         String time = (withDate ? STAMP : CLOCK).format(local(entry.getTime()));
-        String tag = spend ? Categories.label(entry).replace(" · ", "") : entry.getKind().caption();
+        String tag = conciseCategory(entry);
         String via = entry.getFunding() == null ? route(entry) : "组合支付";
-        String secondary = time + "  ·  " + tag;
-        if (!host.masked() && !via.isEmpty()) {
-            secondary += "  ·  " + via;
-        }
-        add(captions, single(secondary, 12, entry.needsCategory() ? AMBER : SUB, false));
+        boolean usefulRoute = !host.masked() && !via.isEmpty() && !name.equals(via) && !name.startsWith(via + " · ");
+        String secondary = usefulRoute && !withDate ? time + "  ·  " + via : time;
+        TextView context = single(secondary, 12, SUB, false);
+        fit(context, 10, 12);
+        add(captions, context);
         fill(line, captions);
-        gap(line, 4);
+        gap(line, 6);
+        LinearLayout summary = column();
+        summary.setGravity(Gravity.END);
         boolean credit = entry.getKind() == Entry.Kind.INCOME || entry.getKind() == Entry.Kind.REFUND;
         String figure = host.masked() ? "••••" : amount(entry);
         int size = figure.length() > LONG_FIGURE ? 13 : 16;
         TextView value = single(figure, size, credit ? SUCCESS : INK, true);
-        value.setMaxWidth(dp(139));
-        line.addView(value);
+        fit(value, 10, size);
+        int maxWidth = dp(host.getResources().getConfiguration().screenWidthDp * 0.37f);
+        value.setMaxWidth(maxWidth);
+        summary.addView(value, WRAP, WRAP);
+        gap(summary, 4);
+        TextView group = single(tag, 12, entry.needsCategory() ? AMBER : SUB, false);
+        fit(group, 10, 12);
+        group.setMaxWidth(maxWidth);
+        summary.addView(group, WRAP, WRAP);
+        line.addView(summary);
         return tap(line, Color.TRANSPARENT, 14, () -> host.detail(entry));
     }
 }

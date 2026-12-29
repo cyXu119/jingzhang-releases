@@ -1,6 +1,5 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -119,16 +118,11 @@ final class EntryPage extends Ui {
     }
 
     private void evidence(LinearLayout page, Entry entry) {
-        LinearLayout bar = row();
-        gap(page, 17);
-        fill(bar, text("识别依据", 17, INK, true));
+        gap(page, 14);
         int count = entry.sources().size();
-        if (count > 1) {
-            bar.addView(small(count + " 个来源，记 1 笔"));
-        }
-        add(page, bar);
-        gap(page, 10);
-        LinearLayout sources = card();
+        String title = "识别依据" + (count > 1 ? "  ·  " + count + " 个来源" : "");
+        LinearLayout panel = card();
+        LinearLayout sources = column();
         for (Source source : entry.sources()) {
             String label = switch (source.family()) {
                 case RECEIPT -> "支付页或单笔详情";
@@ -146,7 +140,8 @@ final class EntryPage extends Ui {
         fact(sources, "商户依据", info.merchantSource());
         fact(sources, "商品依据", info.productSource());
         fact(sources, "配送依据", info.deliveryBasis());
-        add(page, sources);
+        disclosure(panel, title, sources);
+        add(page, panel);
     }
 
     /**
@@ -157,9 +152,9 @@ final class EntryPage extends Ui {
         note.setText(entry.details().note());
         note.setSelection(note.length());
         pad(note, 22, 12);
-        AlertDialog dialog = showPrivate(new AlertDialog.Builder(host).setTitle("个人备注").setView(note)
-            .setNegativeButton("取消", null).setPositiveButton("保存", null));
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        Sheet dialog = showPrivate(new Sheet.Builder(host).setTitle("个人备注").setView(note)
+            .setPositiveButton("保存", null));
+        dialog.primaryAction().setOnClickListener(view -> {
             Entry update = entry.copy();
             update.details().setNote(Facts.tidy(note.getText().toString()));
             view.setEnabled(false);

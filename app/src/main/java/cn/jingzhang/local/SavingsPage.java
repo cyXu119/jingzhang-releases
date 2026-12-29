@@ -1,6 +1,5 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.text.InputType;
 import android.view.Gravity;
 import android.widget.EditText;
@@ -89,7 +88,7 @@ final class SavingsPage extends Ui {
             add(box, pill(label, GREEN, MINT, () -> price("每单外卖价格", baseline, false, v -> baseline = v)));
         } else {
             String price = Money.format(amount);
-            add(box, small(stats.period() + " 共 " + orders.size() + " 笔外卖，平均每单 " + price + " 元。"));
+            add(box, small(stats.period() + "  ·  " + orders.size() + " 单  ·  均价 ¥" + price));
         }
         gap(box, 16);
         rule(box);
@@ -158,9 +157,9 @@ final class SavingsPage extends Ui {
         value.setText(Money.input(current));
         value.selectAll();
         pad(value, 22, 15);
-        AlertDialog dialog = showPrivate(new AlertDialog.Builder(host).setTitle(title).setView(value)
-            .setPositiveButton("确定", null).setNegativeButton("取消", null));
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        Sheet dialog = showPrivate(new Sheet.Builder(host).setTitle(title).setView(value)
+            .setPositiveButton("确定", null));
+        dialog.primaryAction().setOnClickListener(view -> {
             String raw = value.getText().toString().trim();
             Long cents = Money.parse(raw);
             if (zeroAllowed && FREE.matcher(raw).matches()) {

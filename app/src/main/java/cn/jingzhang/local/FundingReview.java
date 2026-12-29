@@ -1,6 +1,5 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -62,9 +61,9 @@ final class FundingReview extends Ui {
             names[index] = STAMP.format(local(pair.total().getTime())) + "    支付宝 " + yuan(pair.total().getCents())
                 + "\n" + pair.part().getAccount() + "    " + yuan(pair.part().getCents());
         }
-        new AlertDialog.Builder(host).setTitle("选择要核对的两条记录")
+        new Sheet.Builder(host).setTitle("选择要核对的两条记录")
             .setItems(names, (dialog, index) -> confirm(pairs.get(index)))
-            .setNegativeButton("取消", null).show();
+            .show();
     }
 
     private void confirm(Funding.Pair pair) {
@@ -103,7 +102,7 @@ final class FundingReview extends Ui {
         add(body, text("合并后只计 " + yuan(total.getCents()) + "，可在账目详情中撤销。", 13, GREEN, true));
         ScrollView scroll = new ScrollView(host);
         scroll.addView(body);
-        AlertDialog dialog = new AlertDialog.Builder(host).setTitle("这是同一笔组合支付吗？").setView(scroll)
+        Sheet dialog = new Sheet.Builder(host).setTitle("这是同一笔组合支付吗？").setView(scroll)
             .setNeutralButton("分开记", (d, i) -> host.ledger().combine(pair, null, host::message))
             .setNegativeButton("稍后", null)
             .setPositiveButton("合为一笔", (d, i) -> {
@@ -113,9 +112,9 @@ final class FundingReview extends Ui {
                 }
             }).show();
         boolean selected = choices.getCheckedRadioButtonId() != View.NO_ID;
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(selected);
+        dialog.primaryAction().setEnabled(selected);
         choices.setOnCheckedChangeListener((group, checked) ->
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(checked != View.NO_ID));
+            dialog.primaryAction().setEnabled(checked != View.NO_ID));
     }
 
     private void amountLine(LinearLayout parent, String caption, long cents) {
@@ -143,7 +142,7 @@ final class FundingReview extends Ui {
         }
         String undo = split.linked() ? "取消合并" : "取消分摊";
         String result = split.linked() ? "将恢复原来的两条记录，银行卡部分会单独计入支出。" : "将保留总金额，移除分摊明细。";
-        add(block, pill(undo, GREEN, WHITE, () -> new AlertDialog.Builder(host).setTitle(undo + "？")
+        add(block, pill(undo, GREEN, WHITE, () -> new Sheet.Builder(host).setTitle(undo + "？")
             .setMessage(result).setNegativeButton("返回", null)
             .setPositiveButton(undo, (d, i) -> {
                 host.ledger().undoFunding(total, host::message);

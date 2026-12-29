@@ -27,6 +27,11 @@ final class EntryPad extends Ui {
     EntryPad(MainActivity host, EditText amount) {
         super(host);
         this.amount = amount;
+        amount.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL) {
+                fitNumber();
+            }
+        });
     }
 
     LinearLayout keyboard(Runnable submit) {
@@ -80,5 +85,24 @@ final class EntryPad extends Ui {
         amount.setError(null);
         amount.setText(next);
         amount.setSelection(next.length());
+        fitNumber();
+    }
+
+    /**
+     * 保留账户入口的空间，按数字实际宽度收缩长金额。
+     */
+    private void fitNumber() {
+        int width = amount.getWidth() - amount.getCompoundPaddingLeft() - amount.getCompoundPaddingRight();
+        if (width <= 0) {
+            return;
+        }
+        android.graphics.Paint paint = new android.graphics.Paint(amount.getPaint());
+        float size = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 32,
+            amount.getResources().getDisplayMetrics());
+        paint.setTextSize(size);
+        String number = amount.length() == 0 ? "0.00" : amount.getText().toString();
+        float measured = paint.measureText(number);
+        float scaled = size * Math.min(1f, (width - dp(3)) / Math.max(1f, measured));
+        amount.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Math.max(dp(12), scaled));
     }
 }

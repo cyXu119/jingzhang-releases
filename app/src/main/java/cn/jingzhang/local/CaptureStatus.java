@@ -139,7 +139,7 @@ final class CaptureStatus {
                 }
                 return wechatSession == since ? "收到微信事件，尚未匹配支付结果或单笔详情" : "本次运行尚未收到微信窗口事件";
             }
-            return "本次运行尚未收到匹配提醒";
+            return "本次暂无匹配提醒";
         }
         String at = Ui.STAMP.format(Ui.local(signal.time));
         String origin = signal.source.family() == Source.Family.MESSAGE ? "" : signal.source.label() + " · ";

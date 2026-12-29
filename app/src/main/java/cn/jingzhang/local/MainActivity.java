@@ -3,7 +3,6 @@ package cn.jingzhang.local;
 import android.Manifest;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
@@ -89,6 +88,9 @@ public final class MainActivity extends Activity {
     private Advisor advisor;
     private SearchPage search;
     private ReviewPage reviewPage;
+    /**
+     * 仅在月统计里切换柱状图的日、周分组。
+     */
     private boolean weekly;
     /**
      * 月份跨日时刷新首页，离开前台时暂停。
@@ -111,7 +113,10 @@ public final class MainActivity extends Activity {
     private int visibleCount = PAGE_SIZE;
     private boolean importing;
     private Entry.Kind kind;
-    private YearMonth month = YearMonth.now(Ui.ZONE);
+    /**
+     * 账本、统计和分类明细始终共享选择的范围。
+     */
+    private LedgerPeriod period = LedgerPeriod.month(YearMonth.now(Ui.ZONE));
 
     @Override
     protected void onCreate(Bundle state) {
@@ -237,12 +242,14 @@ public final class MainActivity extends Activity {
         byAccount = state.getBoolean("byAccount");
         weekly = state.getBoolean("weekly");
         visibleCount = Math.max(PAGE_SIZE, state.getInt("limit"));
-        month = YearMonth.parse(state.getString("month", month.toString()));
+        LedgerPeriod.Unit unit = LedgerPeriod.Unit.valueOf(state.getString("unit", LedgerPeriod.Unit.MONTH.name()));
+        period = new LedgerPeriod(unit, LocalDate.parse(state.getString("date", period.anchor().toString())));
         String filter = state.getString("filter");
         if (filter != null) {
             kind = Entry.Kind.valueOf(filter);
         }
         advisor.restore(state);
+        search.restore(state);
         if (screen == RESULT) {
             screen = REVIEW;
         }
@@ -260,11 +267,13 @@ public final class MainActivity extends Activity {
         out.putBoolean("byAccount", byAccount);
         out.putBoolean("weekly", weekly);
         out.putInt("limit", visibleCount);
-        out.putString("month", month.toString());
+        out.putString("date", period.anchor().toString());
+        out.putString("unit", period.unit().name());
         if (kind != null) {
             out.putString("filter", kind.name());
         }
         advisor.save(out);
+        search.save(out);
         super.onSaveInstanceState(out);
     }
 
@@ -361,6 +370,14 @@ public final class MainActivity extends Activity {
         return !app.options().reducedMotion() && ValueAnimator.areAnimatorsEnabled();
     }
 
+    /**
+     * 从本月分析进入分类明细时不沿用此前在账本选中的其他日期。
+     */
+    void monthCategory(String name, YearMonth month) {
+        period = LedgerPeriod.month(month);
+        openCategory(name);
+    }
+
     void openCategory(String name) {
         category = name;
         open(CATEGORY);
@@ -393,13 +410,14 @@ public final class MainActivity extends Activity {
         render();
     }
 
-    void account(String name, YearMonth period) {
-        search.account(name, period);
+    void account(String name, LedgerPeriod range) {
+        search.account(name, range);
         open(SEARCH);
     }
 
     void search(String text) {
-        search(text, month);
+        search.range(text, period);
+        open(SEARCH);
     }
 
     void search(String text, YearMonth period) {
@@ -427,13 +445,13 @@ public final class MainActivity extends Activity {
         open(RECAP);
     }
 
-    void summary(YearMonth period) {
-        month = period;
+    void summary(YearMonth target) {
+        period = LedgerPeriod.month(target);
         open(SUMMARY);
     }
 
-    void ledgerMonth(YearMonth period) {
-        month = period;
+    void ledgerMonth(YearMonth target) {
+        period = LedgerPeriod.month(target);
         navigate(LEDGER);
     }
 
@@ -456,7 +474,7 @@ public final class MainActivity extends Activity {
             default -> false;
         };
         if (settings) {
-            new SettingsPage(this, page).show(screen);
+            new SettingsPage(this, page).show(screen, period);
         } else if (app.failed()) {
             ui.heading(page, "本地账本暂时无法打开");
             ui.add(page, ui.small("已停止写入，原始数据未被覆盖。请解锁设备并检查剩余空间。不要卸载或清除应用数据。"));
@@ -474,7 +492,7 @@ public final class MainActivity extends Activity {
         switch (screen) {
             case HOME -> new HomePage(this).show(page);
             case LEDGER, SUMMARY, CATEGORY, REVIEW -> {
-                LedgerPage view = new LedgerPage(this, page, app.entries(), month);
+                LedgerPage view = new LedgerPage(this, page, app.entries(), period);
                 if (screen == REVIEW) {
                     view.review(visibleCount, showReminders, reviewFocus);
                 } else if (screen == CATEGORY) {
@@ -549,10 +567,18 @@ public final class MainActivity extends Activity {
         render();
     }
 
-    void selectMonth(YearMonth target) {
-        if (Facts.validYear(target.getYear())) {
-            month = target;
+    /**
+     * 补记后定位到所记日期，同时保留原有的日、周或月视图。
+     */
+    void reveal(LocalDate date) {
+        selectPeriod(new LedgerPeriod(period.unit(), date));
+    }
+
+    void selectPeriod(LedgerPeriod target) {
+        if (Facts.validYear(target.anchor().getYear())) {
+            period = target;
             visibleCount = PAGE_SIZE;
+            positions.remove(LEDGER);
             renderTop();
         }
     }
@@ -629,14 +655,9 @@ public final class MainActivity extends Activity {
             render();
             return;
         }
-        new AlertDialog.Builder(this)
+        new Sheet.Builder(this)
             .setTitle("开启本机自动记账")
-            .setMessage("系统的通知使用权允许应用读取多种通知。静账只处理勾选的来源，微信仅匹配支付或银行提醒标题。"
-                + "通知使用权本身范围较宽，请在了解后授权。\n\n"
-                + "交易在本机解析，不保存通知正文。开启外卖和购物来源时，可用配送进度为已有付款补充店名。"
-                + "外币消费可联网下载公开汇率表，本机折算，不上传账单。"
-                + "汇率和应用更新可在「守护 → 设置」中分别管理。暂停后停止自动记账，也可随时撤销系统权限。"
-                + "仅从启用时起接收，不扫描历史消息。")
+            .setView(new Guides(this).automatic())
             .setNegativeButton("暂不开启", null)
             .setPositiveButton(options.access() ? "同意并开启" : "同意，去授权", (dialog, which) -> {
                 options.enable(true);
@@ -729,7 +750,7 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(request, permissions, grants);
         if (request == REVIEW_PERMISSION) {
             if (!app.alerts().available()) {
-                new AlertDialog.Builder(this)
+                new Sheet.Builder(this)
                     .setTitle("待核对提醒尚未生效")
                     .setMessage("自动记账仍可使用。要收到提醒，请允许静账发送通知并打开「待核对提醒」。")
                     .setNegativeButton("稍后", null)
@@ -778,12 +799,24 @@ public final class MainActivity extends Activity {
             message(importing ? "正在核对文件" : "账本暂不可用");
             return;
         }
-        new AlertDialog.Builder(this)
-            .setTitle("从个人账单补漏")
-            .setMessage("从微信或支付宝账单中选择「用于个人对账」，下载并在本机解压。请选择里面的 CSV 或 XLSX 文件。"
-                + "\n\n先预览再导入。同一笔可补商品和分类，保留手选分类和个人备注。"
-                + "仅支持人民币和中国大陆时间。不会获取邮箱密码或上传文件。")
-            .setNegativeButton("取消", null)
+        LinearLayout guide = ui.column();
+        ui.add(guide, ui.option(R.drawable.v_download, "导出微信或支付宝账单", "选择「用于个人对账」", null));
+        ui.rule(guide);
+        ui.add(guide, ui.option(R.drawable.v_ledger, "解压后选择 CSV 或 XLSX", "人民币账单 · 北京时间", null));
+        ui.rule(guide);
+        ui.add(guide, ui.option(R.drawable.v_double_check, "预览后再导入", "保留手选分类和个人备注", null));
+        ui.gap(guide, 10);
+        LinearLayout local = ui.row();
+        local.setBackground(ui.surface(Ui.PALE, 14));
+        ui.pad(local, 12, 12);
+        local.addView(ui.glyph(R.drawable.v_lock, Ui.SUCCESS, 18));
+        ui.gap(local, 8);
+        ui.fill(local, ui.text("仅在本机核对，文件不上传", 13, Ui.SUCCESS, true));
+        ui.add(guide, local);
+        new Sheet.Builder(this)
+            .setTitle("账单补漏")
+            .setView(guide)
+
             .setPositiveButton("选择文件", (dialog, which) -> {
                 Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*").putExtra(Intent.EXTRA_LOCAL_ONLY, true);
@@ -838,10 +871,37 @@ public final class MainActivity extends Activity {
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-            .setTitle("导入预览")
-            .setMessage(plan.details())
-            .setNegativeButton(plan.empty() ? "关闭" : "取消", null);
+        LinearLayout preview = ui.column();
+        if (plan.empty()) {
+            int icon = plan.unchanged() > 0 ? R.drawable.v_double_check : R.drawable.v_info;
+            ui.add(preview, ui.option(icon, "没有新账目", "本次不会修改账本", null));
+        } else {
+            LinearLayout counts = ui.row();
+            counts.setBackground(ui.surface(Ui.PAPER, 18));
+            ui.pad(counts, 6, 16);
+            ui.centeredMetric(counts, "新增", Integer.toString(plan.inserted()), 20);
+            ui.centeredMetric(counts, "补全", Integer.toString(plan.matched()), 20);
+            ui.centeredMetric(counts, "待核对", Integer.toString(plan.review()), 20);
+            ui.add(preview, counts);
+            ui.gap(preview, 10);
+        }
+        if (plan.unchanged() > 0) {
+            ui.pair(preview, "已存在", plan.unchanged() + " 笔");
+        }
+        if (plan.skipped() > 0) {
+            if (plan.unchanged() > 0) {
+                ui.rule(preview);
+            }
+            ui.pair(preview, "非交易、失败或信息不全", plan.skipped() + " 行");
+        }
+        if (!plan.empty()) {
+            ui.gap(preview, 6);
+            String hint = plan.review() > 0 ? "保留手选分类，待核对暂不计入收支" : "保留手选分类和个人备注";
+            ui.add(preview, ui.small(hint));
+        }
+        Sheet.Builder builder = new Sheet.Builder(this)
+            .setTitle(plan.source() + " · 导入预览")
+            .setView(preview);
         if (!plan.empty()) {
             builder.setPositiveButton("确认导入", (dialog, which) -> app.accept(plan, result -> {
                 message(result);

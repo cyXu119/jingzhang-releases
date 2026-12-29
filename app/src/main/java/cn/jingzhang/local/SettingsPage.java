@@ -1,6 +1,5 @@
 package cn.jingzhang.local;
 
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.graphics.drawable.Drawable;
@@ -41,13 +40,13 @@ final class SettingsPage extends Ui {
     private static final Source[] CHANNELS = {Source.ALIPAY, Source.WECHAT, Source.CMB, Source.BOCOM,
         Source.CGB, Source.UNION, Source.MI, Source.MEITUAN, Source.MESSAGE};
 
-    void show(int section) {
+    void show(int section, LedgerPeriod period) {
         switch (section) {
             case MainActivity.GUARD -> guard();
             case MainActivity.SOURCES -> sources();
             case MainActivity.DIAGNOSE -> diagnose();
             case MainActivity.PRIVACY -> scope();
-            case MainActivity.ACCOUNTS -> accounts();
+            case MainActivity.ACCOUNTS -> accounts(period);
             case MainActivity.BACKGROUND -> background();
             case MainActivity.METHODS -> currency();
             case MainActivity.ALERTS -> {
@@ -137,28 +136,35 @@ final class SettingsPage extends Ui {
         gap(block, 14);
         int todayCount = 0;
         int pending = 0;
-        long newest = 0;
+        Entry newest = null;
         LocalDate today = LocalDate.now(ZONE);
         for (Entry row : host.ledger().entries()) {
             if (row.needsReview()) {
                 pending++;
             }
             if (row.posted()) {
-                newest = Math.max(row.getTime(), newest);
+                if (newest == null || row.getTime() > newest.getTime()) {
+                    newest = row;
+                }
                 if (today.equals(local(row.getTime()).toLocalDate())) {
                     todayCount++;
                 }
             }
         }
         LinearLayout numbers = row();
-        centeredMetric(numbers, "今日入账", todayCount + " 笔", 17);
-        centeredMetric(numbers, "待核对", pending + " 笔", 17);
-        String last = "—";
-        if (newest > 0) {
-            last = (local(newest).toLocalDate().equals(today) ? CLOCK : STAMP).format(local(newest));
+        LinearLayout day = centeredMetric(numbers, "今日入账", todayCount + " 笔", 17);
+        tap(day, 0, 12, () -> host.dayEntries(today));
+        LinearLayout pendingItems = centeredMetric(numbers, "待核对", pending + " 笔", 17);
+        tap(pendingItems, 0, 12, () -> host.openReview(false));
+        if (newest == null || host.masked()) {
+            centeredMetric(numbers, "最近交易", newest == null ? "—" : "••••", 17);
+        } else {
+            Entry entry = newest;
+            java.time.LocalDateTime time = local(entry.getTime());
+            String last = (time.toLocalDate().equals(today) ? CLOCK : STAMP).format(time);
+            tap(centeredMetric(numbers, "最近交易", last, 17), 0, 12, () -> host.detail(entry));
         }
-        centeredMetric(numbers, "最近交易", last, 17);
-        add(block, tap(numbers, 0, 12, () -> host.openReview(false)));
+        add(block, numbers);
         if (!connected || host.ledger().failed()) {
             gap(block, 14);
             repair(block);
@@ -220,10 +226,16 @@ final class SettingsPage extends Ui {
         pad(line, 0, 10);
         line.addView(picture(icon, GREEN, MINT, 34, 18));
         gap(line, 10);
-        fill(line, text(name, 15, INK, true));
-        TextView subtitle = single(hint, 12, SUB, false);
-        subtitle.setMaxWidth(dp(133));
-        line.addView(subtitle);
+        android.content.res.Configuration screen = host.getResources().getConfiguration();
+        boolean narrow = screen.screenWidthDp < NARROW_WIDTH || screen.fontScale > 1.15f;
+        if (narrow) {
+            fill(line, labels(name, hint));
+        } else {
+            fill(line, text(name, 15, INK, true));
+            TextView subtitle = single(hint, 12, SUB, false);
+            subtitle.setMaxWidth(dp(132));
+            line.addView(subtitle);
+        }
         gap(line, 4);
         line.addView(glyph(R.drawable.v_next, SUB, 14));
         return tap(line, 0, 12, action);
@@ -231,6 +243,10 @@ final class SettingsPage extends Ui {
 
     private LinearLayout section(String name) {
         heading(page, name);
+        return sectionCard();
+    }
+
+    private LinearLayout sectionCard() {
         LinearLayout box = card();
         add(page, box);
         return box;
@@ -238,7 +254,9 @@ final class SettingsPage extends Ui {
 
     private void settings() {
         header(page, "设置");
-        LinearLayout capture = section("自动记账");
+        add(page, text("自动记账", 16, INK, true));
+        gap(page, 10);
+        LinearLayout capture = sectionCard();
         add(capture, tile(R.drawable.v_phone, "小米后台设置", "自启动与省电", () -> host.open(MainActivity.BACKGROUND)));
         rule(capture);
         add(capture, tile(R.drawable.v_bell, "核对提醒", options.reviewAlerts() ? "仅有疑问时" : "已关闭",
@@ -256,7 +274,7 @@ final class SettingsPage extends Ui {
         rule(data);
         add(data, tile(R.drawable.v_lock, "账本安全", "本机加密", this::privacy));
         rule(data);
-        add(data, toggle(R.drawable.v_hide, "阻止截屏", "在账本界面禁止截屏和录屏", options.privateMode(), () -> {
+        add(data, toggle(R.drawable.v_hide, "阻止截屏", "同时禁止录屏", options.privateMode(), () -> {
             options.privateMode(!options.privateMode());
             host.secure();
             host.render();
@@ -264,7 +282,7 @@ final class SettingsPage extends Ui {
         rule(data);
         add(data, tile(R.drawable.v_download, "导出分析数据", "保存到本机", () -> new ExportDialog(host).choose()));
         LinearLayout general = section("通用");
-        add(general, toggle(R.drawable.v_sun, "减少动效", "停止星环旋转和页面过渡", options.reducedMotion(), () -> {
+        add(general, toggle(R.drawable.v_sun, "减少动效", "停用星环和转场动画", options.reducedMotion(), () -> {
             options.reducedMotion(!options.reducedMotion());
             host.render();
         }));
@@ -284,7 +302,7 @@ final class SettingsPage extends Ui {
             while ((line = lines.readLine()) != null) {
                 content.append(line).append('\n');
             }
-            showPrivate(new AlertDialog.Builder(host).setTitle("图标许可").setMessage(content)
+            showPrivate(new Sheet.Builder(host).setTitle("图标许可").setMessage(content.toString())
                 .setPositiveButton("关闭", null));
         } catch (java.io.IOException unreadable) {
             host.message("暂时无法读取图标许可");
@@ -297,7 +315,7 @@ final class SettingsPage extends Ui {
         gap(page, 12);
         center(page, connection(), 22, INK, true);
         gap(page, 8);
-        center(page, connected ? "检查交易应用是否提供了带金额的提醒" : "监听暂停或断开时，新付款可能漏记", 13, SUB, false);
+        center(page, connected ? "检查通知是否包含金额" : "监听暂停或断开时，新付款可能漏记", 13, SUB, false);
         LinearLayout checks = section("逐项检查");
         add(checks, tile(R.drawable.v_bell, "通知使用权", access ? "已授权" : "需授权", host::notificationAccess));
         rule(checks);
@@ -309,7 +327,7 @@ final class SettingsPage extends Ui {
         rule(checks);
         add(checks, tile(R.drawable.v_layers, "记账来源", sourceCount(), () -> host.open(MainActivity.SOURCES)));
         LinearLayout guide = section("断开期间的消费");
-        add(guide, option(R.drawable.v_ledger, "查看账本", "恢复监听后可能仍有漏记，可导入个人账单或手动补记。",
+        add(guide, option(R.drawable.v_ledger, "查看账本", "查看已有记录，避免重复补记",
             () -> host.ledgerMonth(YearMonth.now(ZONE))));
         rule(guide);
         add(guide, tile(R.drawable.v_download, "账单补漏", "先预览再导入", host::chooseBill));
@@ -340,7 +358,7 @@ final class SettingsPage extends Ui {
         actions.addView(pill("通知设置", GREEN, PAPER, host::reviewSettings));
         add(capture, actions);
         gap(capture, 8);
-        add(capture, small("需要顶部弹出时，请在系统中允许悬浮通知。测试不会新增账目。"));
+        add(capture, small(allowed ? "测试不记账。顶部提醒需开启悬浮通知。" : "想在顶部看到提醒，请开启系统悬浮通知。"));
         gap(capture, 12);
     }
 
@@ -383,28 +401,37 @@ final class SettingsPage extends Ui {
     /**
      * 按真实扣款账户分摊组合支付，查账依然展示原始整笔消费。
      */
-    private void accounts() {
+    private void accounts(LedgerPeriod period) {
         header(page, "资金账户");
-        YearMonth current = YearMonth.now(ZONE);
-        LedgerStats month = LedgerStats.month(host.ledger().entries(), current);
-        add(page, small("本月支出按实际资金来源分摊，点账户查看关联账目。"));
-        gap(page, 15);
+        new PeriodPicker(host, period, host::selectPeriod).controls(page);
+        LedgerStats totals = new LedgerStats(host.ledger().entries(), period.first(), period.last());
         LinearLayout list = card();
-        List<Map.Entry<String, Long>> accounts = month.distribution(true);
+        LinearLayout head = row();
+        pad(head, 0, 15);
+        String label = totals.estimated() ? "实付合计 · 含估算" : "实付合计";
+        fill(head, text(label, 15, INK, true));
+        TextView sum = single(shown(totals.expense()), 22, INK, true);
+        sum.setMaxWidth(dp(host.getResources().getConfiguration().screenWidthDp * 0.5f));
+        fit(sum, 10, 22);
+        head.addView(sum);
+        add(list, head);
+        List<Map.Entry<String, Long>> accounts = totals.distribution(true);
         if (accounts.isEmpty()) {
-            pad(list, 16, 18);
-            add(list, small("本月还没有已入账的支出"));
+            rule(list);
+            gap(list, 20);
+            center(list, "这段时间暂无支出", 14, SUB, false);
+            gap(list, 20);
         }
         for (Map.Entry<String, Long> item : accounts) {
-            if (list.getChildCount() > 0) {
-                rule(list);
-            }
+            rule(list);
             add(list, tile(R.drawable.v_bank, item.getKey(), shown(item.getValue()),
-                () -> host.account(item.getKey(), current)));
+                () -> host.account(item.getKey(), period)));
         }
         add(page, list);
-        gap(page, 16);
-        add(page, pill("查看其他月份", GREEN, WHITE, () -> host.summary(current)));
+        if (!accounts.isEmpty()) {
+            gap(page, 10);
+            add(page, small("按付款账户分摊，不扣除退款。"));
+        }
     }
 
     /**
@@ -414,9 +441,9 @@ final class SettingsPage extends Ui {
         header(page, "AI 与隐私");
         star(page, 72);
         gap(page, 8);
-        center(page, "你决定助理能看到什么", 20, INK, true);
+        center(page, "分析范围", 20, INK, true);
         gap(page, 9);
-        center(page, "当前使用本机规则计算，未接入联网模型。", 13, SUB, false);
+        center(page, "仅在本机计算，未接入联网模型。", 13, SUB, false);
         LinearLayout choices = section("允许分析的内容");
         add(choices, toggle(R.drawable.v_chart, "分类汇总与趋势", "收支总额、笔数和同期变化",
             options.summaries(), () -> {
@@ -424,7 +451,7 @@ final class SettingsPage extends Ui {
                 host.privacyChanged();
             }));
         rule(choices);
-        add(choices, toggle(R.drawable.v_ledger, "单笔账目", "金额、时间、商户及商品，用于订阅建议和明细",
+        add(choices, toggle(R.drawable.v_ledger, "单笔账目", "用金额、时间、商户和商品分析订阅",
             options.individual(), () -> {
                 if (!options.summaries()) {
                     host.message("请先开启分类汇总与趋势");
@@ -434,7 +461,7 @@ final class SettingsPage extends Ui {
                 host.privacyChanged();
             }));
         rule(choices);
-        add(choices, toggle(R.drawable.v_message, "个人备注", "仅在本机问答时匹配你输入的关键词",
+        add(choices, toggle(R.drawable.v_message, "个人备注", "本机问答时匹配关键词",
             options.notes(), () -> {
                 if (!options.individual()) {
                     host.message("请先开启单笔账目");
@@ -448,9 +475,8 @@ final class SettingsPage extends Ui {
         rule(limits);
         pair(limits, "长期记忆", "不保存问答和偏好");
         gap(page, 16);
-        add(page, small("通知原文、银行卡号、支付凭证和聊天内容不参与分析。助理不会改账或代你取消订阅。"));
-        gap(page, 10);
-        add(page, small("以上设置只影响助理。你仍可在账本中查询、统计和手动导出。"));
+        disclosure(page, "哪些信息不会参与分析？", small("通知原文、银行卡号、支付凭证和聊天内容不参与分析。静账不会改账或代你取消订阅。"
+            + "以上开关不影响查账、统计和手动导出。"));
     }
 
     private void source(LinearLayout list, Source source, String name, String description) {
@@ -477,7 +503,7 @@ final class SettingsPage extends Ui {
     private void sources() {
         LinearLayout top = header(page, "记账来源");
         top.addView(pill(sourceCount(), GREEN, WHITE, host::notificationAccess));
-        add(page, small("通知来源按应用分组，修改立即生效。点右上角检查系统通知使用权。"));
+        add(page, small("只识别已开启的来源"));
         LinearLayout list = section("通知识别");
         source(list, Source.ALIPAY, "支付宝", "支付、退款和转账");
         source(list, Source.WECHAT, "微信支付", "支付及银行提醒");
@@ -544,14 +570,8 @@ final class SettingsPage extends Ui {
             host.message("请先开启自动记账，并在记账来源中启用微信支付");
             return;
         }
-        new AlertDialog.Builder(host).setTitle("允许识别微信支付结果？")
-            .setMessage("这是独立的可选功能。Android 无障碍服务具有读取屏幕内容的能力，授权范围较大。\n\n"
-                + "只接收微信窗口事件。在三种共用窗口中，先请系统查找支付标记，未命中时在本机逐个比对可见控件的固定字样。"
-                + "系统可能提供无关文字。匹配交易结果前不提取金额。"
-                + "只在已识别的支付、红包、转账结果和单笔详情窗口提取记账信息。"
-                + "金额、时间、商户和付款方式用于本机记账。不会读取聊天、模拟点击、截屏或保存页面原文。\n\n"
-                + "微信可能不提供可读文字。发红包后若直接回到聊天，可能需要打开自己发出的红包账单详情。"
-                + "你可以随时在这里关闭识别，再在系统中撤销授权。")
+        new Sheet.Builder(host).setTitle("允许识别微信支付结果？")
+            .setView(new Guides(host).payment(true))
             .setNegativeButton("暂不开启", null)
             .setPositiveButton("同意并开启", (dialog, which) -> {
                 options.pages(true);
@@ -570,16 +590,18 @@ final class SettingsPage extends Ui {
     private void wechatHelp() {
         String check = host.ledger().capture().wechatCheck(options.pageStart());
         String notice = host.ledger().capture().describe(Source.WECHAT, options.since(Source.WECHAT));
-        AlertDialog.Builder help = new AlertDialog.Builder(host).setTitle("转账、红包漏记排查")
-            .setMessage("微信通知 · " + (options.allowed(Source.WECHAT) ? notice : "已暂停")
-                + "\n最近检查的共用窗口 · " + check
-                + "\n\n共用窗口也可能是其他功能页。W1 表示静账没有读到可见文字，无法判断金额或支付状态。"
-                + "\n\n无需再付款。点「重新检测」后，在微信 → 我 → 服务 → 钱包 → 账单，"
-                + "打开启用识别后的一笔转账详情，停留约 3 秒再返回。可读的单笔详情能补记。"
-                + "若仍是 W1，可使用「账单补漏」。请保留支付保护。"
-                + "\n\n已发出的转账列在「账本 → 转账」，不计入净支出。静账不检查聊天卡片。"
-                + "重新检测只清空页面识别提示，不改账目或授权。")
-            .setPositiveButton("知道了", null).setNegativeButton("账单补漏", (dialog, item) -> host.chooseBill());
+        LinearLayout box = column();
+        pair(box, "微信通知", options.allowed(Source.WECHAT) ? notice : "已暂停");
+        rule(box);
+        pair(box, "最近窗口", check);
+        rule(box);
+        add(box, option(R.drawable.v_scan, "打开已有的转账详情", "微信 → 我 → 服务 → 钱包 → 账单，停留约 3 秒。无需再付款。", null));
+        rule(box);
+        add(box, option(R.drawable.v_download, "仍提示 W1？", "窗口未提供可读文字，可用账单补漏。保留支付保护。", null));
+        disclosure(box, "检测说明", small("只检测启用后的可读详情，不检查聊天卡片。已发出的转账在账本的转账栏，不计入净支出。"
+            + "重新检测只清除页面识别提示，不改账目或授权。"));
+        Sheet.Builder help = new Sheet.Builder(host).setTitle("转账、红包漏记排查").setView(box)
+            .setPositiveButton("账单补漏", (dialog, item) -> host.chooseBill());
         if (WechatPageService.authorized(options, System.currentTimeMillis())) {
             help.setNeutralButton("重新检测", (dialog, item) -> {
                 host.ledger().capture().resetWechatResult();
@@ -615,12 +637,8 @@ final class SettingsPage extends Ui {
             host.message("请先开启自动记账，并在记账来源中启用支付宝");
             return;
         }
-        new AlertDialog.Builder(host).setTitle("允许识别支付宝付款结果？")
-            .setMessage("用于补记碰一碰、余额宝等付款。此功能默认关闭，需单独授权，与微信开关相互独立。\n\n"
-                + "Android 无障碍服务具有读取屏幕内容的能力。静账只接收支付宝窗口事件，在本机比对固定标记。"
-                + "系统可能同时提供无关文字。确认是付款成功页后，才提取实付、商户和付款方式。\n\n"
-                + "跳过输入、密码和敏感页面，不截屏、不点击、不保存页面原文。没有可读结果时可能漏记。"
-                + "可随时在这里关闭。")
+        new Sheet.Builder(host).setTitle("允许识别支付宝付款结果？")
+            .setView(new Guides(host).payment(false))
             .setNegativeButton("暂不开启", null)
             .setPositiveButton("同意并开启", (dialog, which) -> {
                 options.alipayPages(true);
@@ -638,13 +656,16 @@ final class SettingsPage extends Ui {
 
     private void alipayHelp() {
         String notice = host.ledger().capture().describe(Source.ALIPAY, options.since(Source.ALIPAY));
-        AlertDialog.Builder help = new AlertDialog.Builder(host).setTitle("碰一碰漏记排查")
-            .setMessage("支付宝通知 · " + (options.allowed(Source.ALIPAY) ? notice : "已暂停") + "\n"
-                + "结果识别 · " + alipayState() + "\n\n"
-                + "付款成功页按顶部实付记一笔支出。原价与立减只用于核对，余额宝转出资金付款按消费记账。\n\n"
-                + "仅在启用后识别新的付款结果，不查看历史账单。没有通知或页面不可读时，可导入支付宝个人对账文件。"
-                + "不需要再次付款或关闭支付保护。")
-            .setPositiveButton("知道了", null).setNegativeButton("账单补漏", (dialog, which) -> host.chooseBill());
+        LinearLayout box = column();
+        pair(box, "支付宝通知", options.allowed(Source.ALIPAY) ? notice : "已暂停");
+        rule(box);
+        pair(box, "结果识别", options.alipayPages() ? alipayState() : "未开启");
+        rule(box);
+        add(box, option(R.drawable.v_wallet, "按顶部实付记一笔", "原价和立减只用于核对，余额宝付款计为消费。", null));
+        rule(box);
+        add(box, option(R.drawable.v_download, "用已有账单补漏", "只识别启用后的新结果。无需再付款或关闭支付保护。", null));
+        Sheet.Builder help = new Sheet.Builder(host).setTitle("碰一碰漏记排查").setView(box)
+            .setPositiveButton("账单补漏", (dialog, which) -> host.chooseBill());
         if (AlipayPageService.authorized(options, System.currentTimeMillis())) {
             help.setNeutralButton("清空提示", (dialog, which) -> {
                 host.ledger().capture().resetAlipayResult();
@@ -656,25 +677,15 @@ final class SettingsPage extends Ui {
     }
 
     private void help() {
-        new AlertDialog.Builder(host).setTitle("减少后台漏记")
-            .setMessage("1. 在静账开启自动记账并授权。想随时查看连接状态，可再开启常驻守护。\n\n"
-                + "2. 长按静账图标进入应用信息，检查后台自启动和省电策略。若经常断线，可允许自启动并将省电设为无限制。"
-                + "不同系统版本的入口可能有差异，无需关闭支付保护。\n\n"
-                + "3. 在招行、交行、广发及对应信用卡应用内检查交易提醒和金额门槛。银行应用自身也需允许发送通知。"
-                + "不需要把锁屏上的金额公开。\n\n"
-                + "4. 重启并解锁后会尝试恢复；强制停止后需重新打开静账。重连只检查授权后 12 小时内仍在通知栏的提醒。"
-                + "没有可读通知的交易可通过账单补漏或手动记录。")
+        new Sheet.Builder(host).setTitle("减少后台漏记")
+            .setView(new Guides(host).background())
             .setPositiveButton("应用信息", (dialog, which) -> appInfo())
             .setNegativeButton("知道了", null).show();
     }
 
     private void exchange() {
-        AlertDialog.Builder info = new AlertDialog.Builder(host).setTitle("按参考汇率折算")
-            .setMessage("有外币消费时，静账优先使用 12 小时内的本机缓存。需要更新时，只向 Frankfurter 请求欧洲央行的公开汇率表。"
-                + "服务方可能看到网络地址和请求时间，不会收到卡号、交易金额、交易日期或通知内容。\n\n"
-                + "原币在本机换算为人民币。「≈」表示估算，按首次换算的汇率计入收支，之后不会随汇率波动。"
-                + "银行实际结算可能不同，可在账目详情里填写结算额。\n\n"
-                + "断网时先保留原币，联网后自动重试。若关闭联网更新，可随时手动补充人民币金额。")
+        Sheet.Builder info = new Sheet.Builder(host).setTitle("按参考汇率折算")
+            .setView(new Guides(host).rates())
             .setNegativeButton("知道了", null);
         if (options.enabled() && options.onlineRates()) {
             info.setPositiveButton("立即更新", (dialog, item) -> host.ledger().rates().request(true));
@@ -683,19 +694,8 @@ final class SettingsPage extends Ui {
     }
 
     private void privacy() {
-        new AlertDialog.Builder(host).setTitle("数据留在这台手机")
-            .setMessage("联网更新汇率和检查应用版本互相独立。检查更新会访问 GitHub，自动检查默认关闭。"
-                + "服务方可以看到网络地址和请求时间。只有你选择更新后才下载安装包，核对版本、签名和摘要后由系统确认安装。\n\n"
-                + "不上传账单，不读取通讯录、短信箱或相册。交易存放在应用私有目录，"
-                + "用 Android 密钥库保护的密钥加密，不参加系统云备份。\n\n"
-                + "微信和支付宝页面识别均默认关闭，需要分别同意并授权无障碍。微信只处理支付结果和单笔详情，"
-                + "支付宝只处理付款成功页。跳过聊天、密码和输入页，不截屏、不模拟点击，不保存页面原文。\n\n"
-                + "开启后只处理所选来源的交易和订单进度，不保存通知原文或验证码。配送线索在内存短暂等待匹配，"
-                + "只给已有付款补商户和分类。监听断线统计只在本机保存时间。为避免重复入账，移除账目后仍保留不可直接阅读的识别码。"
-                + "通知中的商户、卡尾号及推送应用只能作为记账线索，不能作为付款凭证。\n\n"
-                + "商品摘要、分类规则和个人备注随账本加密存放。仅在你手动选择后导出明文分析文件，"
-                + "文件由你自行保管，默认隐藏商户名称、商品、个人备注和自定义分类名称。静账不会发送给 AI。\n\n"
-                + "卸载应用、清除应用数据或重置手机会丢失本地账本。当前不提供云同步。更新时使用相同签名覆盖安装。")
+        new Sheet.Builder(host).setTitle("数据留在这台手机")
+            .setView(new Guides(host).privacy())
             .setPositiveButton("知道了", null).show();
     }
 }

@@ -106,14 +106,14 @@ final class SpendingInsight {
         List<Entry> recent = now.expenses(path);
         List<Entry> earlier = before.expenses(path);
         if (recent.isEmpty() || earlier.isEmpty()) {
-            return "有两期同类支出后，就能分清是次数变了，还是每次花的钱变了。";
+            return "暂无同期同类支出可对比。";
         }
         int change = recent.size() - earlier.size();
         long unit = unit(recent) - unit(earlier);
         String frequency = change == 0 ? "次数相同" : (change < 0 ? "少了 " : "多了 ") + Math.abs(change) + " 次";
         String price = unit == 0 ? "每笔均价持平"
             : "每笔平均" + (unit < 0 ? "少花 " : "多花 ") + Money.format(Math.abs(unit)) + " 元";
-        return "与上月同期相比，" + frequency + "，" + price + "。";
+        return "对比上月同期，" + frequency + "，" + price;
     }
 
     static long unit(List<Entry> purchases) {

@@ -50,63 +50,54 @@ final class ReviewPage extends Ui {
 
     private void preview(LinearLayout page, Entry original, Entry pending) {
         boolean refund = pending.getKind() == Entry.Kind.REFUND;
-        long minutes = Math.abs(original.getTime() - pending.getTime()) / 60_000;
-        String apart = minutes == 0 ? "不足 1 分钟" : "约 " + minutes + " 分钟";
-        center(page, refund ? "这是同一笔退款吗？" : "这是同一笔消费吗？", 22, INK, true);
-        gap(page, 8);
-        center(page, "金额相同，两条记录相隔" + apart + "。", 14, SUB, false);
-        gap(page, 17);
-        add(page, proof(original, "已入账", SUCCESS));
-        gap(page, 10);
-        add(page, proof(pending, "待核对", AMBER));
-        gap(page, 13);
+        long seconds = Math.abs(original.getTime() - pending.getTime()) / 1000;
+        String apart = seconds == 0 ? "同一秒" : "相隔 " + seconds + " 秒";
+        center(page, refund ? "同一笔退款？" : "同一笔消费？", 18, INK, true);
+        gap(page, 6);
+        TextView number = single(shown(pending.getCents()), 36, INK, true);
+        number.setGravity(android.view.Gravity.CENTER);
+        fit(number, 14, 36);
+        page.addView(number, FILL, dp(50));
+        gap(page, 12);
+        LinearLayout proofs = card();
+        pad(proofs, 15, 15);
+        java.time.LocalDate date = local(pending.getTime()).toLocalDate();
+        LinearLayout head = row();
+        fill(head, text(date.toString(), 14, INK, true));
+        head.addView(text(apart, 13, GREEN, true));
+        add(proofs, head);
+        gap(proofs, 10);
+        rule(proofs);
+        proofRow(proofs, pending, true, false);
+        proofRow(proofs, original, false, !date.equals(local(original.getTime()).toLocalDate()));
+        add(page, proofs);
+        gap(page, 14);
         Entry combined = Book.merge(original, pending);
         combined.setTime(original.getTime());
         host.ledger().rules().apply(combined);
-        LinearLayout preview = proof(combined, "合并后只记一笔", GREEN);
-        preview.setBackground(surface(0xE6F5F7FF, 22));
+        LinearLayout preview = card();
+        pair(preview, "合并后", title(combined));
         rule(preview);
+        pair(preview, "分类", Categories.label(combined));
+        String method = combined.getAccount();
+        if (!method.isEmpty()) {
+            rule(preview);
+            pair(preview, "账户", method);
+        }
         YearMonth period = YearMonth.from(local(original.getTime()));
         long net = LedgerStats.month(host.ledger().entries(), period).net();
+        rule(preview);
         pair(preview, period.getMonthValue() + " 月净支出不变", shown(net));
         add(page, preview);
-        gap(page, 17);
+        gap(page, 18);
         add(page, primary("合并为一笔", () -> decide(original, pending, true)));
-        gap(page, 9);
-        add(page, pill("保留两笔", GREEN, WHITE, () -> decide(original, pending, false)));
-        gap(page, 9);
-        String effect = "保留两笔会增加 " + Money.format(pending.getCents()) + (refund ? " 元退款" : " 元支出");
-        center(page, effect, 13, SUB, false);
         gap(page, 10);
+        String effect = "保留两笔  ·  增加" + (refund ? "退款 " : "支出 ") + shown(pending.getCents());
+        TextView keep = pill(effect, GREEN, WHITE, () -> decide(original, pending, false));
+        keep.setMinHeight(dp(50));
+        add(page, keep);
+        gap(page, 8);
         add(page, pill("修改或移除待核对项", SUB, 0, () -> host.editor(pending)));
-    }
-
-    private LinearLayout proof(Entry record, String state, int tone) {
-        LinearLayout block = card();
-        pad(block, 17, 13);
-        LinearLayout title = row();
-        fill(title, text(record.sourceNames(), 13, SUB, true));
-        gap(title, 8);
-        TextView tag = text(state, 12, tone, true);
-        pad(tag, 9, 5);
-        tag.setBackground(surface(tint(tone), 12));
-        title.addView(tag);
-        add(block, title);
-        gap(block, 7);
-        LinearLayout detail = row();
-        fill(detail, text(title(record), 16, INK, true));
-        gap(detail, 8);
-        detail.addView(single(amount(record), 18, INK, true));
-        add(block, detail);
-        gap(block, 6);
-        String label = record.getKind() == Entry.Kind.REFUND ? "退款" : Categories.label(record);
-        String route = record.getChannel();
-        if (!record.getAccount().isEmpty()) {
-            route += (route.isEmpty() ? "" : "  ·  ") + record.getAccount();
-        }
-        String time = STAMP.format(local(record.getTime()));
-        add(block, small(time + "  ·  " + label + (route.isEmpty() ? "" : "  ·  " + route)));
-        return block;
     }
 
     private void decide(Entry original, Entry pending, boolean merge) {
@@ -149,7 +140,6 @@ final class ReviewPage extends Ui {
         }
         add(block, transaction(decision.posted, true));
         rule(block);
-        pair(block, "分类", Categories.label(decision.posted));
         pair(block, "支付渠道", route(decision.posted));
         pair(block, "资金账户", decision.posted.getAccount().isEmpty() ? "未记录" : decision.posted.getAccount());
         add(page, block);
