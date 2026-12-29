@@ -13,10 +13,12 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Switch;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -28,19 +30,36 @@ import java.util.Locale;
  * 供各账本页面共享的布局、配色和金额样式。
  */
 class Ui {
-    static final int PAPER = 0xFFF5F6F2;
+    /**
+     * 屏幕宽度小于此值时缩小边距，优先留出金额和操作按钮的位置，单位为 dp。
+     */
+    static final int NARROW_WIDTH = 360;
+
+    /**
+     * 窗口高度足够时才固定补记键盘，较矮的横屏窗口允许键盘跟随表单滚动，单位为 dp。
+     */
+    static final int FIXED_PAD_MIN_HEIGHT = 480;
+
+    /**
+     * 较长的金额在交易行使用小一档的字号。
+     */
+    static final int LONG_FIGURE = 10;
+
+    static final int PAPER = 0xFFEEF2FB;
     static final int WHITE = Color.WHITE;
-    static final int INK = 0xFF172E29;
-    static final int SUB = 0xFF5B716B;
-    static final int MUTED = 0xFF74847E;
-    static final int GREEN = 0xFF126450;
-    static final int MINT = 0xFFE0F2EB;
-    static final int LINE = 0xFFE7ECE7;
+    static final int INK = 0xFF161D37;
+    static final int SUB = 0xFF596682;
+    static final int MUTED = 0xFF697593;
+    static final int GREEN = 0xFF4755CC;
+    static final int MINT = 0xFFE6E9FF;
+    static final int LINE = 0xFFE7EBF6;
     static final int AMBER = 0xFF935113;
     static final int SAND = 0xFFFFEED6;
     static final int RED = 0xFFA43D32;
-    static final int BLUE = 0xFF366BA0;
+    static final int BLUE = 0xFF2367CF;
     static final int SKY = 0xFFE7F0FF;
+    static final int SUCCESS = 0xFF08765E;
+    static final int PALE = 0xFFE0F7F0;
     static final int FILL = ViewGroup.LayoutParams.MATCH_PARENT;
     static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
@@ -158,13 +177,15 @@ class Ui {
 
     LinearLayout card() {
         LinearLayout result = column();
-        result.setBackground(surface(WHITE, 21));
-        pad(result, 17, 7);
+        result.setBackground(surface(0xF9FFFFFF, 24));
+        result.setElevation(dp(1));
+        result.setOutlineSpotShadowColor(0x662F3D80);
+        pad(result, 16, 4);
         return result;
     }
 
     <T extends View> T tap(T item, int color, int radius, Runnable action) {
-        item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22126450), surface(color, radius),
+        item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x225261DA), surface(color, radius),
             surface(WHITE, radius)));
         item.setOnClickListener(view -> action.run());
         item.setFocusable(true);
@@ -221,7 +242,11 @@ class Ui {
         TextView item = text(label, 16, WHITE, true);
         item.setGravity(Gravity.CENTER);
         item.setMinHeight(dp(50));
-        tap(item, GREEN, 16, click);
+        GradientDrawable ink = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+            new int[]{0xFF5768ED, 0xFF5452D7});
+        ink.setCornerRadius(dp(17));
+        tap(item, GREEN, 17, click);
+        item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x37FFFFFF), ink, surface(WHITE, 17)));
         pad(item, 12, 11);
         return item;
     }
@@ -284,10 +309,10 @@ class Ui {
         return switch (name) {
             case Facts.GIFT, "人情" -> R.drawable.v_gift;
             case "订阅" -> R.drawable.v_layers;
-            case "餐饮" -> R.drawable.v_coffee;
+            case "餐饮" -> R.drawable.v_meal;
             case "购物" -> R.drawable.v_shopping;
-            case "交通" -> R.drawable.v_car;
-            case "日用" -> R.drawable.v_bag;
+            case "交通" -> R.drawable.v_metro;
+            case "日用" -> R.drawable.v_basket;
             case "居家" -> R.drawable.v_roof;
             case "娱乐" -> R.drawable.v_play;
             case "数码" -> R.drawable.v_phone;
@@ -305,6 +330,7 @@ class Ui {
             case "交通", "数码", "订阅" -> BLUE;
             case "购物", "娱乐" -> 0xFF785BAA;
             case "健康", "旅行" -> 0xFFAF5263;
+            case "日用" -> SUCCESS;
             default -> GREEN;
         };
     }
@@ -315,7 +341,7 @@ class Ui {
     }
 
     static String yuan(long cents) {
-        return "¥ " + Money.format(cents);
+        return cents < 0 ? "−¥" + Money.format(-cents) : "¥" + Money.format(cents);
     }
 
     static String amount(Entry row) {
@@ -329,5 +355,247 @@ class Ui {
         }
         String prefix = row.estimated() ? "≈ " : "";
         return prefix + sign + Money.format(row.getCents());
+    }
+
+    /**
+     * 带图标的次级操作。
+     */
+    LinearLayout iconPill(int icon, String label, Runnable action) {
+        LinearLayout button = row();
+        pad(button, 13, 8);
+        button.setMinimumHeight(dp(38));
+        button.addView(glyph(icon, GREEN, 16));
+        gap(button, 6);
+        button.addView(text(label, 13, GREEN, true));
+        return tap(button, 0xEFFFFFFF, 22, action);
+    }
+
+    /**
+     * 主页面标题栏保留与系统状态栏之间的呼吸空间。
+     */
+    LinearLayout titleBar(LinearLayout target, String title) {
+        LinearLayout top = row();
+        top.setMinimumHeight(dp(52));
+        fill(top, single(title, 26, INK, true));
+        add(target, top);
+        return top;
+    }
+
+    /**
+     * 二级页面统一返回进入前的页面。
+     */
+    LinearLayout header(LinearLayout target, String title) {
+        LinearLayout top = row();
+        top.setMinimumHeight(dp(52));
+        top.addView(actionIcon(R.drawable.v_prev, "返回", INK, WHITE, 42, host::backPage));
+        gap(top, 10);
+        fill(top, single(title, 21, INK, true));
+        add(target, top);
+        gap(target, 14);
+        return top;
+    }
+
+    /**
+     * 点击整行时只执行一次业务动作，开关显示已保存的真实值。
+     */
+    View toggle(int icon, String name, String hint, boolean active, Runnable action) {
+        LinearLayout item = option(icon, name, hint, null);
+        Switch control = new Switch(host);
+        control.setChecked(active);
+        control.setClickable(false);
+        control.setFocusable(false);
+        control.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        gap(item, 6);
+        item.addView(control);
+        item.setContentDescription(name + (active ? "，已开启" : "，已关闭") + "。" + hint);
+        return tap(item, Color.TRANSPARENT, 12, action);
+    }
+
+    /**
+     * 一列标签和金额，金额过长时自动缩小字号。
+     */
+    void metricColumn(LinearLayout parent, String label, String value, int size) {
+        metricColumn(parent, label, value, size, Gravity.START);
+    }
+
+    /**
+     * 三列汇总使用居中布局，窄屏根据最短列的宽度缩小文字。
+     */
+    void centeredMetric(LinearLayout parent, String label, String value, int size) {
+        if (parent.getChildCount() > 0) {
+            metricDivider(parent);
+        }
+        metricColumn(parent, label, value, size, Gravity.CENTER_HORIZONTAL);
+    }
+
+    void metricDivider(LinearLayout parent) {
+        View divider = new View(host);
+        divider.setBackgroundColor(LINE);
+        parent.addView(divider, Math.max(1, dp(0.7f)), dp(33));
+    }
+
+    private void metricColumn(LinearLayout parent, String label, String value, int size, int alignment) {
+        LinearLayout box = column();
+        TextView caption = single(label, 13, SUB, false);
+        caption.setGravity(alignment);
+        add(box, caption);
+        gap(box, 6);
+        TextView number = single(value, size, INK, true);
+        number.setGravity(alignment | Gravity.CENTER_VERTICAL);
+        fit(number, 9, size);
+        box.addView(number, FILL, dp(size + 8));
+        fill(parent, box);
+    }
+
+    /**
+     * 交易详情中的键值行，长名称允许换行。
+     */
+    void pair(LinearLayout box, String name, String value) {
+        LinearLayout line = row();
+        pad(line, 0, 11);
+        line.addView(text(name, 13, SUB, false));
+        gap(line, 12);
+        TextView right = text(value, 14, INK, true);
+        right.setGravity(Gravity.END);
+        fill(line, right);
+        add(box, line);
+    }
+
+    /**
+     * 输入与汇总页面通用的分段选项。
+     */
+    void segment(LinearLayout parent, String label, boolean active, Runnable action) {
+        TextView item = text(label, 13, active ? GREEN : SUB, active);
+        item.setGravity(Gravity.CENTER);
+        item.setMinHeight(dp(38));
+        item.setSelected(active);
+        tap(item, active ? WHITE : Color.TRANSPARENT, 18, action);
+        fill(parent, item);
+    }
+
+    /**
+     * 选择项容器。
+     */
+    LinearLayout segments() {
+        LinearLayout group = row();
+        group.setBackground(surface(0xDCE2E8F7, 23));
+        pad(group, 4, 4);
+        return group;
+    }
+
+    /**
+     * 控制页面上所有金额的可见性。
+     */
+    String shown(long value) {
+        return host.masked() ? "••••" : yuan(value);
+    }
+
+    /**
+     * 账本查询和个人信息输入不参与自动填充和输入法个性化学习。
+     */
+    EditText input(String hint, int max) {
+        EditText value = new EditText(host);
+        value.setHint(hint);
+        value.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        value.setSaveEnabled(false);
+        value.setSingleLine(true);
+        value.setTextColor(INK);
+        value.setHintTextColor(MUTED);
+        value.setTextSize(15);
+        value.setBackground(null);
+        value.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(max)});
+        value.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        value.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+            | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        value.setMinHeight(dp(46));
+        return value;
+    }
+
+    /**
+     * 居中提示或标题。
+     */
+    void center(LinearLayout box, String value, int size, int shade, boolean bold) {
+        TextView label = text(value, size, shade, bold);
+        label.setGravity(Gravity.CENTER);
+        add(box, label);
+    }
+
+    /**
+     * 固定图形尺寸，旋转时不影响下方文字的测量。
+     */
+    void star(LinearLayout box, int size) {
+        View star = new SoftLight.Orbit(host, host.motion());
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(dp(size), dp(size));
+        layout.gravity = Gravity.CENTER_HORIZONTAL;
+        box.addView(star, layout);
+    }
+
+    /**
+     * 一行交易的实际支付渠道，不把支付公司显示为消费用途。
+     */
+    static String route(Entry entry) {
+        if (!entry.getChannel().isEmpty()) {
+            return entry.getChannel();
+        }
+        return entry.getAccount().isEmpty() ? entry.sourceNames() : entry.getAccount();
+    }
+
+    /**
+     * 在首页、账本和分析下钻中复用相同的交易样式。
+     */
+    View transaction(Entry entry, boolean withDate) {
+        LinearLayout line = row();
+        pad(line, 0, 11);
+        boolean spend = entry.getKind() == Entry.Kind.EXPENSE;
+        boolean coffee = entry.details().subcategory().contains("咖啡");
+        int tone = spend ? categoryColor(entry.getCategory()) : SUCCESS;
+        int icon = switch (entry.getKind()) {
+            case REFUND -> R.drawable.v_refund;
+            case INCOME -> R.drawable.v_income;
+            case TRANSFER -> R.drawable.v_transfer;
+            case EXPENSE -> categoryIcon(entry.getCategory());
+        };
+        if (spend && entry.details().subcategory().contains("打车")) {
+            icon = R.drawable.v_car;
+        } else if (spend && entry.details().subcategory().contains("网购")) {
+            icon = R.drawable.v_bag;
+        }
+        if (spend && coffee) {
+            tone = 0xFF734CAA;
+            icon = R.drawable.v_coffee;
+        }
+        FrameLayout image = picture(icon, tone, tint(tone), 41, 21);
+        image.setBackground(surface(tint(tone), 14));
+        line.addView(image, dp(41), dp(41));
+        gap(line, 11);
+        LinearLayout captions = column();
+        String name = title(entry);
+        add(captions, single(name, 15, INK, true));
+        String product = entry.details().product();
+        boolean detail = !withDate && !host.masked();
+        boolean distinct = !product.isEmpty() && !product.equals(name);
+        boolean showProduct = detail && distinct;
+        if (showProduct && !entry.details().genericProduct()) {
+            gap(captions, 3);
+            add(captions, single(product, 12, SUB, false));
+        }
+        gap(captions, 5);
+        String time = (withDate ? STAMP : CLOCK).format(local(entry.getTime()));
+        String tag = spend ? Categories.label(entry).replace(" · ", "") : entry.getKind().caption();
+        String via = entry.getFunding() == null ? route(entry) : "组合支付";
+        String secondary = time + "  ·  " + tag;
+        if (!host.masked() && !via.isEmpty()) {
+            secondary += "  ·  " + via;
+        }
+        add(captions, single(secondary, 12, entry.needsCategory() ? AMBER : SUB, false));
+        fill(line, captions);
+        gap(line, 4);
+        boolean credit = entry.getKind() == Entry.Kind.INCOME || entry.getKind() == Entry.Kind.REFUND;
+        String figure = host.masked() ? "••••" : amount(entry);
+        int size = figure.length() > LONG_FIGURE ? 13 : 16;
+        TextView value = single(figure, size, credit ? SUCCESS : INK, true);
+        value.setMaxWidth(dp(139));
+        line.addView(value);
+        return tap(line, Color.TRANSPARENT, 14, () -> host.detail(entry));
     }
 }

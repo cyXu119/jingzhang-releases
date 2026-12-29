@@ -1,6 +1,8 @@
 package cn.jingzhang.local;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -144,10 +146,42 @@ final class CaptureStatus {
         return at + " · " + origin + signal.outcome;
     }
 
-    private static final class Signal {
+    /**
+     * 守护页只展示本次授权后仍开启的来源，按处理时间倒序。
+     */
+    synchronized List<Signal> recent(Options options) {
+        List<Signal> result = new ArrayList<>();
+        for (Signal signal : latest.values()) {
+            Source source = signal.source;
+            boolean show = switch (source) {
+                case ALIPAY_PAGE -> options.alipayAllowed(signal.time);
+                case WECHAT_PAGE, WECHAT_DETAIL -> options.pageAllowed(signal.time);
+                default -> options.accepts(source, signal.time);
+            };
+            if (show) {
+                result.add(signal);
+            }
+        }
+        result.sort((left, right) -> Long.compare(right.time, left.time));
+        return result;
+    }
+
+    static final class Signal {
         private final Source source;
         private final long time;
         private final String outcome;
+
+        String name() {
+            return source.label();
+        }
+
+        String status() {
+            return outcome;
+        }
+
+        long time() {
+            return time;
+        }
 
         private Signal(Source source, long time, String outcome) {
             this.source = source;

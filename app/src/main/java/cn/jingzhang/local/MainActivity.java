@@ -1,6 +1,7 @@
 package cn.jingzhang.local;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.NotificationManager;
@@ -17,19 +18,47 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Toast;
 
+import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * 静账的单一界面入口。所有账目仅从同一份已提交快照展示。
  */
 public final class MainActivity extends Activity {
-    static final int LEDGER = 0;
-    static final int SUMMARY = 1;
-    static final int SETTINGS = 2;
+    static final int HOME = 1;
+    static final int LEDGER = 2;
+    static final int AI = 3;
+    static final int GUARD = 4;
+    static final int SETTINGS = 5;
+    static final int REVIEW = 6;
+    static final int DETAIL = 7;
+    static final int SUMMARY = 9;
+    static final int OBSERVE = 10;
+    static final int ESTIMATE = 11;
+    static final int PRIVACY = 12;
+    static final int DIAGNOSE = 14;
+    static final int RENEW = 15;
+    static final int RECAP = 16;
+    static final int TODAY = 17;
+    static final int RESULT = 18;
+    static final int SEARCH = 19;
+    static final int SOURCES = 20;
+    static final int CATEGORY = 21;
+    static final int COMPARE = 22;
+    static final int ACCOUNTS = 23;
+    static final int METHODS = 24;
+    static final int ALERTS = 25;
+    static final int BACKGROUND = 26;
+
     private static final int PAGE_SIZE = 50;
     private static final int FILE_PICKER = 51;
     private static final int NOTIFICATION_PERMISSION = 52;
@@ -50,8 +79,21 @@ public final class MainActivity extends Activity {
     private ScrollView scroller;
     private LinearLayout page;
     private LinearLayout nav;
-    private int tab;
-    private boolean review;
+    /**
+     * 页面编号和滚动位置只记录导航状态，不缓存交易正文。
+     */
+    private final ArrayList<Integer> history = new ArrayList<>();
+    private final Map<Integer, Integer> positions = new HashMap<>();
+    private int screen = HOME;
+    private String selectedId = "";
+    private Advisor advisor;
+    private SearchPage search;
+    private ReviewPage reviewPage;
+    private boolean weekly;
+    /**
+     * 月份跨日时刷新首页，离开前台时暂停。
+     */
+    private final Runnable dayChanged = this::updateDay;
     /**
      * 核对页当前是否显示缺少金额的通知。
      */
@@ -81,19 +123,15 @@ public final class MainActivity extends Activity {
         }
         ui = new Ui(this);
         updateDialog = new UpdateDialog(this);
+        advisor = new Advisor(this);
+        search = new SearchPage(this);
+        reviewPage = new ReviewPage(this);
         if (state != null) {
-            tab = state.getInt("tab");
-            review = state.getBoolean("review");
-            showReminders = state.getBoolean("showReminders");
-            reviewFocus = state.getString(ReviewAlerts.FOCUS, "");
-            category = state.getString("category", "");
-            hidden = state.getBoolean("hidden");
-            byAccount = state.getBoolean("byAccount");
-            month = YearMonth.parse(state.getString("month", month.toString()));
+            restoreState(state);
         } else if (ReviewAlerts.OPEN.equals(getIntent().getAction())) {
             selectReview(getIntent());
         } else if (getIntent().getBooleanExtra("show_guard", false)) {
-            tab = SETTINGS;
+            screen = GUARD;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(false);
@@ -103,20 +141,33 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             layout.setForceDarkAllowed(false);
         }
-        layout.setBackgroundColor(Ui.PAPER);
+        layout.setBackground(new SoftLight());
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Ui.PAPER);
+        layout.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        layout.setOnApplyWindowInsetsListener((view, insets) -> {
+            // 保留系统分配给内容区的键盘边距，滚动视图缩短后会将当前输入框移入视野。
+            view.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
+            return insets;
+        });
         scroller = new ScrollView(this);
         scroller.setVerticalScrollBarEnabled(false);
         scroller.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         scroller.setFillViewport(true);
         page = ui.column();
-        page.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(24));
+        int edge = ui.dp(getResources().getConfiguration().screenWidthDp < Ui.NARROW_WIDTH ? 14 : 18);
+        page.setPadding(edge, ui.dp(13), edge, ui.dp(16));
         scroller.addView(page, Ui.FILL, Ui.WRAP);
         layout.addView(scroller, new LinearLayout.LayoutParams(Ui.FILL, 0, 1f));
-        ui.rule(layout);
         nav = ui.row();
-        nav.setBackgroundColor(Ui.WHITE);
-        ui.pad(nav, 6, 4);
-        ui.add(layout, nav);
+        nav.setBackground(ui.surface(0xFCFFFFFF, 35));
+        nav.setElevation(ui.dp(4));
+        nav.setOutlineSpotShadowColor(0x804A5190);
+        ui.pad(nav, 5, 5);
+        LinearLayout.LayoutParams navSize = new LinearLayout.LayoutParams(Ui.FILL, Ui.WRAP);
+        navSize.setMargins(edge, ui.dp(4), edge, ui.dp(12));
+        layout.addView(nav, navSize);
         setContentView(layout);
     }
 
@@ -127,11 +178,12 @@ public final class MainActivity extends Activity {
         Startup.restore(this);
         app.rates().request(false);
         updateDialog.resume();
-        render();
+        updateDay();
     }
 
     @Override
     protected void onPause() {
+        page.removeCallbacks(dayChanged);
         updateDialog.pause();
         app.observe(null);
         super.onPause();
@@ -147,7 +199,7 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * 用户从守护页打开应用更新。
+     * 用户从守护下的设置页打开应用更新。
      */
     void checkUpdates() {
         updateDialog.show();
@@ -160,128 +212,324 @@ public final class MainActivity extends Activity {
             selectReview(intent);
             renderTop();
         } else if (intent.getBooleanExtra("show_guard", false)) {
-            navigate(SETTINGS);
+            navigate(GUARD);
+        }
+    }
+
+    private void updateDay() {
+        render();
+        long tomorrow = LocalDate.now(Ui.ZONE).plusDays(1).atStartOfDay(Ui.ZONE).toInstant().toEpochMilli();
+        page.removeCallbacks(dayChanged);
+        page.postDelayed(dayChanged, Math.max(1000L, tomorrow - System.currentTimeMillis() + 100L));
+    }
+
+    private void restoreState(Bundle state) {
+        screen = state.getInt("screen", HOME);
+        ArrayList<Integer> saved = state.getIntegerArrayList("history");
+        if (saved != null) {
+            history.addAll(saved);
+        }
+        showReminders = state.getBoolean("showReminders");
+        reviewFocus = state.getString(ReviewAlerts.FOCUS, "");
+        selectedId = state.getString("selected", "");
+        category = state.getString("category", "");
+        hidden = state.getBoolean("hidden");
+        byAccount = state.getBoolean("byAccount");
+        weekly = state.getBoolean("weekly");
+        visibleCount = Math.max(PAGE_SIZE, state.getInt("limit"));
+        month = YearMonth.parse(state.getString("month", month.toString()));
+        String filter = state.getString("filter");
+        if (filter != null) {
+            kind = Entry.Kind.valueOf(filter);
+        }
+        advisor.restore(state);
+        if (screen == RESULT) {
+            screen = REVIEW;
         }
     }
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
-        out.putInt("tab", tab);
-        out.putBoolean("review", review);
+        out.putInt("screen", screen);
+        out.putIntegerArrayList("history", new ArrayList<>(history));
         out.putBoolean("showReminders", showReminders);
         out.putString(ReviewAlerts.FOCUS, reviewFocus);
+        out.putString("selected", selectedId);
         out.putString("category", category);
         out.putBoolean("hidden", hidden);
         out.putBoolean("byAccount", byAccount);
+        out.putBoolean("weekly", weekly);
+        out.putInt("limit", visibleCount);
         out.putString("month", month.toString());
+        if (kind != null) {
+            out.putString("filter", kind.name());
+        }
+        advisor.save(out);
         super.onSaveInstanceState(out);
     }
 
     @Override
     public void onBackPressed() {
-        if (!category.isEmpty()) {
-            closeCategory();
-        } else if (review || tab != LEDGER) {
-            navigate(LEDGER);
+        backPage();
+    }
+
+    void backPage() {
+        if (!history.isEmpty()) {
+            screen = history.remove(history.size() - 1);
+            int y = positions.getOrDefault(screen, 0);
+            renderTop();
+            page.post(() -> scroller.scrollTo(0, y));
+        } else if (screen != HOME) {
+            navigate(HOME);
         } else {
             super.onBackPressed();
         }
     }
 
     void navigate(int index) {
-        tab = index;
-        category = "";
+        history.clear();
+        positions.clear();
+        screen = index;
         kind = null;
+        category = "";
         visibleCount = PAGE_SIZE;
-        review = false;
         reviewFocus = "";
         renderTop();
     }
 
-    void openReview(boolean reminders) {
-        selectReview(null);
-        showReminders = reminders;
+    /**
+     * 进入二级页，连续跳转到同一页时不会堆叠无穷多个返回步骤。
+     */
+    void open(int destination) {
+        if (destination != screen) {
+            if (!history.isEmpty() && history.contains(destination)) {
+                int pos = history.indexOf(destination);
+                history.subList(pos, history.size()).clear();
+            } else {
+                positions.put(screen, scroller.getScrollY());
+                history.add(screen);
+            }
+            screen = destination;
+        }
+        visibleCount = PAGE_SIZE;
         renderTop();
     }
 
+    void openReview(boolean reminders) {
+        showReminders = reminders;
+        if (reminders) {
+            reviewFocus = "";
+        }
+        open(REVIEW);
+    }
+
     /**
-     * 应用已打开或刚启动时都选中待核对标签。通知只能定位到仍在待核对列表中的记录。
+     * 通知可以定位任意月份，但只能匹配本机仍待核对的记录。
      */
     private void selectReview(Intent intent) {
-        tab = LEDGER;
+        screen = REVIEW;
+        history.clear();
+        history.add(LEDGER);
         category = "";
         kind = null;
         visibleCount = PAGE_SIZE;
-        review = true;
         showReminders = false;
-        String focus = intent == null ? null : intent.getStringExtra(ReviewAlerts.FOCUS);
+        String focus = intent.getStringExtra(ReviewAlerts.FOCUS);
         reviewFocus = focus == null ? "" : focus;
+        if (!reviewFocus.isEmpty()) {
+            selectedId = reviewFocus;
+        }
     }
 
     void renderTop() {
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(page.getWindowToken(), 0);
         scroller.scrollTo(0, 0);
+        render();
+        scroller.animate().cancel();
+        if (motion()) {
+            scroller.setTranslationY(ui.dp(7));
+            scroller.setAlpha(0.78f);
+            scroller.animate().alpha(1f).translationY(0f).setDuration(205)
+                .setInterpolator(new DecelerateInterpolator()).start();
+        } else {
+            scroller.setAlpha(1f);
+            scroller.setTranslationY(0f);
+        }
+    }
+
+    boolean motion() {
+        return !app.options().reducedMotion() && ValueAnimator.areAnimatorsEnabled();
+    }
+
+    void openCategory(String name) {
+        category = name;
+        open(CATEGORY);
+    }
+
+    void closeCategory() {
+        backPage();
+    }
+
+    void detail(Entry item) {
+        if (masked()) {
+            message("请先在首页显示金额，再打开账目详情");
+            return;
+        }
+        if (item.pending() && !item.awaitingRate()) {
+            if (item.needsReview() && Book.reviewPairs(app.entries()).containsKey(item)) {
+                selectedId = item.getId();
+                open(COMPARE);
+            } else {
+                editor(item);
+            }
+            return;
+        }
+        selectedId = item.getId();
+        open(DETAIL);
+    }
+
+    void privacyChanged() {
+        advisor = new Advisor(this);
+        render();
+    }
+
+    void account(String name, YearMonth period) {
+        search.account(name, period);
+        open(SEARCH);
+    }
+
+    void search(String text) {
+        search(text, month);
+    }
+
+    void search(String text, YearMonth period) {
+        search.reset(text, period);
+        open(SEARCH);
+    }
+
+    void dayEntries(LocalDate date) {
+        search.today(date);
+        open(SEARCH);
+    }
+
+    void expenses(String path, YearMonth period) {
+        search.expenses(path, period);
+        open(SEARCH);
+    }
+
+    void observe(String path, YearMonth period) {
+        advisor.focus(path, period);
+        open(OBSERVE);
+    }
+
+    void report(YearMonth period) {
+        advisor.period(period);
+        open(RECAP);
+    }
+
+    void summary(YearMonth period) {
+        month = period;
+        open(SUMMARY);
+    }
+
+    void ledgerMonth(YearMonth period) {
+        month = period;
+        navigate(LEDGER);
+    }
+
+    void weekly(boolean enabled) {
+        weekly = enabled;
         render();
     }
 
     /**
-     * 分类明细仍使用进入前的月份和导航页。
+     * 仅把已加载的账号快照交给页面。守护异常时始终保留设置和恢复入口。
      */
-    void openCategory(String name) {
-        category = name;
-        visibleCount = PAGE_SIZE;
-        renderTop();
-    }
-
-    /**
-     * 返回之前的账本或月报。
-     */
-    void closeCategory() {
-        category = "";
-        renderTop();
-    }
-
     void render() {
         if (isFinishing() || isDestroyed()) {
             return;
         }
         page.removeAllViews();
-        nav.removeAllViews();
-        addTab(LEDGER, R.drawable.v_home, "账本");
-        addTab(SUMMARY, R.drawable.v_chart, "统计");
-        addTab(SETTINGS, R.drawable.v_shield, app.updates().available() ? "守护 · 新版" : "守护");
-        if (tab == SETTINGS) {
-            new SettingsPage(this, page).show();
+        renderTabs();
+        boolean settings = switch (screen) {
+            case GUARD, SETTINGS, DIAGNOSE, SOURCES, PRIVACY, ACCOUNTS, METHODS, ALERTS, BACKGROUND -> true;
+            default -> false;
+        };
+        if (settings) {
+            new SettingsPage(this, page).show(screen);
         } else if (app.failed()) {
             ui.heading(page, "本地账本暂时无法打开");
             ui.add(page, ui.small("已停止写入，原始数据未被覆盖。请解锁设备并检查剩余空间。不要卸载或清除应用数据。"));
             ui.gap(page, 18);
             ui.add(page, ui.primary("重试", app::load));
+            ui.add(page, ui.pill("返回首页", Ui.GREEN, Ui.WHITE, () -> navigate(HOME)));
         } else if (!app.ready()) {
             ui.heading(page, "正在打开本地账本…");
         } else {
-            LedgerPage view = new LedgerPage(this, page, app.entries(), month);
-            if (review) {
-                view.review(visibleCount, showReminders, reviewFocus);
-            } else if (!category.isEmpty()) {
-                view.category(category, visibleCount);
-            } else if (tab == SUMMARY) {
-                view.summary(byAccount);
-            } else {
-                view.home(kind, visibleCount);
-            }
+            content();
         }
     }
 
+    private void content() {
+        switch (screen) {
+            case HOME -> new HomePage(this).show(page);
+            case LEDGER, SUMMARY, CATEGORY, REVIEW -> {
+                LedgerPage view = new LedgerPage(this, page, app.entries(), month);
+                if (screen == REVIEW) {
+                    view.review(visibleCount, showReminders, reviewFocus);
+                } else if (screen == CATEGORY) {
+                    view.category(category, visibleCount);
+                } else if (screen == SUMMARY) {
+                    view.summary(byAccount, weekly);
+                } else {
+                    view.home(kind, visibleCount);
+                }
+            }
+            case DETAIL -> new EntryPage(this).show(page, selectedId);
+            case COMPARE -> reviewPage.compare(page, selectedId);
+            case RESULT -> reviewPage.result(page);
+            case SEARCH -> search.show(page);
+            default -> advisor.show(page, screen);
+        }
+    }
+
+    void reviewResult(String pendingId) {
+        if (screen == COMPARE && selectedId.equals(pendingId)) {
+            screen = RESULT;
+            renderTop();
+        }
+    }
+
+    void returnToReview() {
+        if (screen == RESULT) {
+            openReview(false);
+        }
+    }
+
+    private void renderTabs() {
+        nav.removeAllViews();
+        nav.setVisibility(screen <= GUARD ? View.VISIBLE : View.GONE);
+        if (screen > GUARD) {
+            return;
+        }
+        addTab(HOME, R.drawable.v_dashboard, "首页");
+        addTab(LEDGER, R.drawable.v_ledger, "账本");
+        addTab(AI, R.drawable.v_sparkle, "AI");
+        addTab(GUARD, R.drawable.v_safe, app.updates().available() ? "守护 · 新版" : "守护");
+    }
+
     private void addTab(int index, int icon, String name) {
-        boolean active = index == tab;
+        boolean active = index == screen;
         LinearLayout target = ui.column();
         target.setGravity(Gravity.CENTER);
-        target.addView(ui.glyph(icon, active ? Ui.GREEN : Ui.SUB, 23), ui.dp(23), ui.dp(23));
+        target.setMinimumHeight(ui.dp(56));
+        int tone = active ? Ui.GREEN : Ui.SUB;
+        target.addView(ui.glyph(icon, tone, 22), ui.dp(22), ui.dp(22));
         ui.gap(target, 3);
-        target.addView(ui.text(name, 12, active ? Ui.GREEN : Ui.SUB, active), Ui.WRAP, Ui.WRAP);
-        ui.pad(target, 0, 7);
-        ui.tap(target, Color.TRANSPARENT, 18, () -> navigate(index));
+        target.addView(ui.single(name, name.contains("新版") ? 10 : 12, tone, active), Ui.WRAP, Ui.WRAP);
+        ui.tap(target, active ? Ui.MINT : Color.TRANSPARENT, 28, () -> navigate(index));
         target.setSelected(active);
+        target.setContentDescription(name);
         ui.fill(nav, target);
     }
 
@@ -387,7 +635,7 @@ public final class MainActivity extends Activity {
                 + "通知使用权本身范围较宽，请在了解后授权。\n\n"
                 + "交易在本机解析，不保存通知正文。开启外卖和购物来源时，可用配送进度为已有付款补充店名。"
                 + "外币消费可联网下载公开汇率表，本机折算，不上传账单。"
-                + "汇率和应用更新可在守护中分别设置。暂停后停止自动记账，也可随时撤销系统权限。"
+                + "汇率和应用更新可在「守护 → 设置」中分别管理。暂停后停止自动记账，也可随时撤销系统权限。"
                 + "仅从启用时起接收，不扫描历史消息。")
             .setNegativeButton("暂不开启", null)
             .setPositiveButton(options.access() ? "同意并开启" : "同意，去授权", (dialog, which) -> {

@@ -183,6 +183,56 @@ final class Options {
         prefs.edit().putBoolean("screen", enabled).apply();
     }
 
+    /**
+     * 减少动效偏好在应用重启后保留，实际动画还需服从系统全局设置。
+     */
+    boolean reducedMotion() {
+        return prefs.getBoolean("reduced_motion", false);
+    }
+
+    void reducedMotion(boolean enabled) {
+        prefs.edit().putBoolean("reduced_motion", enabled).apply();
+    }
+
+    /**
+     * 只在设备上汇总已入账数据，开关不影响账本原有的统计和查询功能。
+     */
+    boolean summaries() {
+        return prefs.getBoolean("local_summary", true);
+    }
+
+    void summaries(boolean enabled) {
+        if (!enabled) {
+            individual(false);
+        }
+        prefs.edit().putBoolean("local_summary", enabled).apply();
+    }
+
+    /**
+     * 商户和单笔明细默认不参与助理分析。
+     */
+    boolean individual() {
+        return summaries() && prefs.getBoolean("local_individual", false);
+    }
+
+    void individual(boolean enabled) {
+        if (!enabled) {
+            notes(false);
+        }
+        prefs.edit().putBoolean("local_individual", enabled).apply();
+    }
+
+    /**
+     * 只有在单笔分析开启后才允许使用个人备注匹配查询。
+     */
+    boolean notes() {
+        return individual() && prefs.getBoolean("local_notes", false);
+    }
+
+    void notes(boolean enabled) {
+        prefs.edit().putBoolean("local_notes", enabled).apply();
+    }
+
     private ComponentName component() {
         return new ComponentName(context, PaymentListener.class);
     }

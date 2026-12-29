@@ -26,6 +26,11 @@ import java.util.function.Consumer;
  * 进程内唯一的账本写入入口。只有数据库提交成功后才更新界面快照。
  */
 public final class LedgerApp extends Application {
+    /**
+     * 编辑页和备注页仅在保存成功后关闭。
+     */
+    static final String SAVED = "已保存";
+
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final CaptureStatus capture = new CaptureStatus();
@@ -351,7 +356,7 @@ public final class LedgerApp extends Application {
                 }
             }
             boolean ok = save(Collections.singletonList(after), next);
-            respond(callback, ok ? "已保存" : "未能保存，请重试");
+            respond(callback, ok ? SAVED : "未能保存，请重试");
         });
     }
 
@@ -433,6 +438,93 @@ public final class LedgerApp extends Application {
             }
             String result = "已合并 " + confirmed.size() + " 组，收支金额不变";
             respond(callback, save(changes) ? result : "未能保存，请重试");
+        });
+    }
+
+    /**
+     * 仅保存这次核对需要的两份原始快照。账本再有变动时撤销即过期。
+     */
+    static final class Decision {
+        /**
+         * 核对前已入账的记录。
+         */
+        final Entry original;
+
+        /**
+         * 等待用户判断的提醒。
+         */
+        final Entry pending;
+
+        /**
+         * 合并结果或单独确认的第二笔。
+         */
+        final Entry posted;
+
+        /**
+         * 核对完成时的账本版本，仅在写入线程比较。
+         */
+        private final long version;
+
+        private Decision(Entry original, Entry pending, Entry posted, long version) {
+            this.original = original;
+            this.pending = pending;
+            this.posted = posted;
+            this.version = version;
+        }
+
+        boolean merged() {
+            return original.getId().equals(posted.getId());
+        }
+    }
+
+    /**
+     * 重用批量核对的唯一性校验，两种选择都必须基于用户看到的那一对。
+     */
+    void decide(Entry pending, Entry original, boolean merge, Consumer<Decision> done, Consumer<String> failed) {
+        worker.execute(() -> {
+            if (!ready() || !canResolve(pending, original)) {
+                respond(failed, "账目已更新，请重新核对");
+                return;
+            }
+            List<Entry> changes = book.confirmPairs(Collections.singletonMap(pending, original));
+            if (changes.isEmpty()) {
+                respond(failed, "候选已变化，请重新核对");
+                return;
+            }
+            if (!merge) {
+                Entry separate = pending.copy();
+                separate.setReview("");
+                separate.setRelated("");
+                separate.setEdited(true);
+                changes = Collections.singletonList(separate);
+            }
+            if (!save(changes)) {
+                respond(failed, "未能保存，请重试");
+                return;
+            }
+            Decision result = new Decision(original, pending, changes.get(0), revision);
+            main.post(() -> done.accept(result));
+        });
+    }
+
+    /**
+     * 一次性恢复两条记录及原来的防重码，不能覆盖核对后发生的编辑或新入账。
+     */
+    void undoDecision(Decision result, Runnable done, Consumer<String> failed) {
+        worker.execute(() -> {
+            boolean valid = ready() && revision == result.version;
+            if (!valid || outdated(result.posted)) {
+                respond(failed, "账本已有新变化，无法撤销这次核对");
+                return;
+            }
+            List<Entry> restore = new ArrayList<>();
+            restore.add(result.original);
+            restore.add(result.pending);
+            if (!save(restore)) {
+                respond(failed, "撤销未能保存，请重试");
+                return;
+            }
+            main.post(done);
         });
     }
 

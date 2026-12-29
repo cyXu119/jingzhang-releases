@@ -3,12 +3,20 @@ package cn.jingzhang.local;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.provider.Settings;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 后台守护状态和数据来源均由用户直接控制。
@@ -27,104 +35,290 @@ final class SettingsPage extends Ui {
         connected = access && options.enabled() && PaymentListener.connected();
     }
 
-    void show() {
-        AppUpdates updates = host.ledger().updates();
-        LinearLayout title = row();
-        fill(title, text("记账守护", 24, INK, true));
-        title.addView(pill(updates.available() ? "发现新版" : "检查更新", GREEN, MINT, host::checkUpdates));
-        add(page, title);
-        gap(page, 7);
-        add(page, text("通知在手机上识别，不上传账单。", 13, SUB, false));
-        gap(page, 17);
+    /**
+     * 通知设置按原有渠道分组，银行主应用和信用卡应用共用同一项授权。
+     */
+    private static final Source[] CHANNELS = {Source.ALIPAY, Source.WECHAT, Source.CMB, Source.BOCOM,
+        Source.CGB, Source.UNION, Source.MI, Source.MEITUAN, Source.MESSAGE};
+
+    void show(int section) {
+        switch (section) {
+            case MainActivity.GUARD -> guard();
+            case MainActivity.SOURCES -> sources();
+            case MainActivity.DIAGNOSE -> diagnose();
+            case MainActivity.PRIVACY -> scope();
+            case MainActivity.ACCOUNTS -> accounts();
+            case MainActivity.BACKGROUND -> background();
+            case MainActivity.METHODS -> currency();
+            case MainActivity.ALERTS -> {
+                header(page, "核对提醒");
+                LinearLayout capture = card();
+                reviewAlerts(capture);
+                add(page, capture);
+            }
+            default -> settings();
+        }
+    }
+
+    private void guard() {
+        LinearLayout bar = titleBar(page, "记账守护");
+        bar.addView(iconPill(R.drawable.v_scan, "排查漏记", () -> host.open(MainActivity.DIAGNOSE)));
+        gap(page, 12);
         status();
-        heading(page, "自动记账");
+        gap(page, 13);
         LinearLayout capture = card();
-        add(capture, toggle(R.drawable.v_home, "自动记账", "暂停后停止通知和支付页识别", options.enabled(),
-            host::switchAutomatic));
+        add(capture, toggle(R.drawable.v_ledger, "自动记账", "识别付款通知", options.enabled(), host::switchAutomatic));
         rule(capture);
-        String guardState = "在通知栏显示连接状态，定期检查断线";
-        if (options.guard()) {
-            guardState = GuardService.active() ? "运行中 · 状态通知不展示消费明细" : "未运行 · 请检查后台限制或重新开启";
+        String hint = "后台运行，通知隐藏金额";
+        if (options.guard() && !GuardService.active()) {
+            hint = "尚未运行，请检查后台限制";
         }
-        add(capture, toggle(R.drawable.v_shield, "常驻守护", guardState, options.guard(), host::guard));
+        add(capture, toggle(R.drawable.v_safe, "常驻守护", hint, options.guard(), host::guard));
         rule(capture);
-        reviewAlerts(capture);
-        rule(capture);
-        add(capture, option(R.drawable.v_layers, "记账来源", "管理来源，查看各渠道最近的识别结果", this::sources));
+        add(capture, option(R.drawable.v_layers, "记账来源", sourceCount() + " · 通知和支付结果页",
+            () -> host.open(MainActivity.SOURCES)));
         add(page, capture);
+        gap(page, 13);
+        recent();
+        gap(page, 13);
+        AppUpdates updates = host.ledger().updates();
+        LinearLayout settings = card();
+        String copy = updates.available() ? "发现新版本" : "后台、隐私与更新";
+        add(settings, tile(R.drawable.v_settings, "设置", copy, () -> host.open(MainActivity.SETTINGS)));
+        add(page, settings);
+    }
 
-        heading(page, "微信补漏");
-        LinearLayout wechat = card();
-        add(wechat, toggle(R.drawable.v_wallet, "微信支付页识别", pageState(), options.pages(), this::pages));
-        if (options.pages() && !WechatPageService.connected()) {
-            add(wechat, pill("去系统开启无障碍服务", GREEN, MINT, this::openAccessibility));
-            gap(wechat, 10);
+    private String sourceCount() {
+        int count = 0;
+        for (Source source : CHANNELS) {
+            if (options.allowed(source)) {
+                count++;
+            }
         }
-        rule(wechat);
-        add(wechat, option(R.drawable.v_question, "转账、红包漏记排查", "用已有的单笔详情检测，无需再次付款", this::wechatHelp));
-        add(page, wechat);
+        return "已选 " + count + " 项";
+    }
 
-        heading(page, "支付宝补漏");
-        LinearLayout alipay = card();
-        add(alipay, toggle(R.drawable.v_wallet, "支付宝支付结果识别", alipayState(), options.alipayPages(),
-            this::alipayPages));
-        if (options.alipayPages() && !AlipayPageService.connected()) {
-            add(alipay, pill("去系统授权支付宝结果识别", GREEN, MINT, this::openAlipayAccess));
-            gap(alipay, 10);
+    private String connection() {
+        if (host.ledger().failed()) {
+            return "账本写入暂停";
         }
-        rule(alipay);
-        add(alipay, option(R.drawable.v_question, "碰一碰漏记排查", "核对实付和立减，查看最近一次识别结果", this::alipayHelp));
-        add(page, alipay);
+        if (!options.enabled()) {
+            return "自动记账已暂停";
+        }
+        if (!access) {
+            return "等待通知授权";
+        }
+        return connected ? "自动记账中" : "通知监听未连接";
+    }
 
-        heading(page, "外币消费");
-        LinearLayout currency = card();
-        String rates = options.onlineRates() ? "只下载整张公开汇率表，不发送交易信息" : "仅用有效缓存，无汇率时保留原币";
-        add(currency, toggle(R.drawable.v_wallet, "联网更新汇率", rates, options.onlineRates(), () -> {
-            options.onlineRates(!options.onlineRates());
-            host.ledger().rates().request(false);
-            host.render();
-        }));
-        rule(currency);
-        add(currency, option(R.drawable.v_question, "人民币折算", host.ledger().rates().status(), this::exchange));
-        add(page, currency);
+    private void status() {
+        LinearLayout block = card();
+        pad(block, 17, 16);
+        LinearLayout top = row();
+        LinearLayout copy = column();
+        String badge = connected ? "●  通知监听已连接" : "●  " + (access ? "通知使用权已授权" : "通知使用权未授权");
+        add(copy, text(badge, 12, connected ? SUCCESS : AMBER, true));
+        gap(copy, 12);
+        add(copy, text(connection(), 22, INK, true));
+        fill(top, copy);
+        FrameLayout ring = picture(R.drawable.v_safe, GREEN, WHITE, 64, 31);
+        int[] colors = connected ? new int[]{0xFF76E7F1, 0xFF8FA8FF, 0xFFA28AFF}
+            : new int[]{0xFFFFE9A9, 0xFFFFBE71};
+        GradientDrawable halo = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
+        halo.setShape(GradientDrawable.OVAL);
+        LayerDrawable surround = new LayerDrawable(new Drawable[]{halo, surface(WHITE, 34)});
+        int inset = dp(8);
+        surround.setLayerInset(1, inset, inset, inset, inset);
+        ring.setBackground(surround);
+        top.addView(ring, dp(78), dp(78));
+        add(block, top);
+        gap(block, 16);
+        rule(block);
+        gap(block, 14);
+        int todayCount = 0;
+        int pending = 0;
+        long newest = 0;
+        LocalDate today = LocalDate.now(ZONE);
+        for (Entry row : host.ledger().entries()) {
+            if (row.needsReview()) {
+                pending++;
+            }
+            if (row.posted()) {
+                newest = Math.max(row.getTime(), newest);
+                if (today.equals(local(row.getTime()).toLocalDate())) {
+                    todayCount++;
+                }
+            }
+        }
+        LinearLayout numbers = row();
+        centeredMetric(numbers, "今日入账", todayCount + " 笔", 17);
+        centeredMetric(numbers, "待核对", pending + " 笔", 17);
+        String last = "—";
+        if (newest > 0) {
+            last = (local(newest).toLocalDate().equals(today) ? CLOCK : STAMP).format(local(newest));
+        }
+        centeredMetric(numbers, "最近交易", last, 17);
+        add(block, tap(numbers, 0, 12, () -> host.openReview(false)));
+        if (!connected || host.ledger().failed()) {
+            gap(block, 14);
+            repair(block);
+        }
+        add(page, block);
+    }
 
-        heading(page, "小米后台设置");
-        LinearLayout background = card();
-        add(background, option(R.drawable.v_settings, "应用信息", "查看自启动和省电策略", this::appInfo));
-        rule(background);
-        add(background, option(R.drawable.v_bell, "通知使用权", access ? "已授权，可随时撤销" : "尚未授权",
-            host::notificationAccess));
-        rule(background);
-        add(background, option(R.drawable.v_question, "澎湃 OS 设置指南", "减少断线与漏记", this::help));
-        add(page, background);
+    private void repair(LinearLayout block) {
+        if (host.ledger().failed()) {
+            add(block, primary("重试打开本地账本", host.ledger()::load));
+        } else if (!options.enabled()) {
+            add(block, primary("开启自动记账", host::switchAutomatic));
+        } else if (!access) {
+            add(block, primary("前往系统授权", host::notificationAccess));
+        } else if (!connected) {
+            add(block, primary("尝试重连", () -> {
+                options.reconnect();
+                host.message("已请求系统重新连接");
+            }));
+        }
+    }
 
-        heading(page, "本机数据");
-        LinearLayout data = card();
-        add(data, option(R.drawable.v_layers, "分类与商户规则", "自定义分类，管理记住的商户，预览历史调整",
-            () -> new CategoryDialogs(host).manage()));
+    private void recent() {
+        LinearLayout box = card();
+        LinearLayout title = row();
+        fill(title, text("最近识别", 16, INK, true));
+        title.addView(pill("全部来源  ›", GREEN, 0, () -> host.open(MainActivity.SOURCES)));
+        gap(box, 6);
+        add(box, title);
+        List<CaptureStatus.Signal> recent = host.ledger().capture().recent(options);
+        if (recent.isEmpty()) {
+            gap(box, 12);
+            add(box, small(connected ? "本次运行还没有收到匹配的通知" : "连接后显示本次运行的识别结果"));
+            gap(box, 18);
+        }
+        for (int i = 0; i < Math.min(recent.size(), 3); i++) {
+            CaptureStatus.Signal item = recent.get(i);
+            LinearLayout row = row();
+            pad(row, 0, 8);
+            row.addView(picture(R.drawable.v_wallet, GREEN, MINT, 30, 16));
+            gap(row, 8);
+            row.addView(single(item.name(), 13, INK, true));
+            gap(row, 9);
+            fill(row, single(item.status(), 12, SUB, false));
+            row.addView(small(CLOCK.format(local(item.time()))));
+            gap(row, 4);
+            if (item.status().startsWith("已入账")) {
+                row.addView(glyph(R.drawable.v_double_check, SUCCESS, 14));
+            } else if (item.status().startsWith("已")) {
+                row.addView(glyph(R.drawable.v_check, SUB, 14));
+            }
+            add(box, row);
+        }
+        add(page, box);
+    }
+
+    private View tile(int icon, String name, String hint, Runnable action) {
+        LinearLayout line = row();
+        pad(line, 0, 10);
+        line.addView(picture(icon, GREEN, MINT, 34, 18));
+        gap(line, 10);
+        fill(line, text(name, 15, INK, true));
+        TextView subtitle = single(hint, 12, SUB, false);
+        subtitle.setMaxWidth(dp(133));
+        line.addView(subtitle);
+        gap(line, 4);
+        line.addView(glyph(R.drawable.v_next, SUB, 14));
+        return tap(line, 0, 12, action);
+    }
+
+    private LinearLayout section(String name) {
+        heading(page, name);
+        LinearLayout box = card();
+        add(page, box);
+        return box;
+    }
+
+    private void settings() {
+        header(page, "设置");
+        LinearLayout capture = section("自动记账");
+        add(capture, tile(R.drawable.v_phone, "小米后台设置", "自启动与省电", () -> host.open(MainActivity.BACKGROUND)));
+        rule(capture);
+        add(capture, tile(R.drawable.v_bell, "核对提醒", options.reviewAlerts() ? "仅有疑问时" : "已关闭",
+            () -> host.open(MainActivity.ALERTS)));
+        LinearLayout book = section("账本管理");
+        add(book, tile(R.drawable.v_tags, "分类与商户规则", "", () -> new CategoryDialogs(host).manage()));
+        rule(book);
+        add(book, tile(R.drawable.v_card, "资金账户", "按账户查账", () -> host.open(MainActivity.ACCOUNTS)));
+        rule(book);
+        add(book, tile(R.drawable.v_chart, "统计口径与汇率", "人民币", () -> host.open(MainActivity.METHODS)));
+        rule(book);
+        add(book, tile(R.drawable.v_download, "账单补漏", "微信、支付宝", host::chooseBill));
+        LinearLayout data = section("AI 与数据");
+        add(data, tile(R.drawable.v_sparkle, "AI 与隐私", "本机分析", () -> host.open(MainActivity.PRIVACY)));
         rule(data);
-        add(data, option(R.drawable.v_download, "账单补漏", "按需选择微信或支付宝账单，无需每月导入", host::chooseBill));
+        add(data, tile(R.drawable.v_lock, "账本安全", "本机加密", this::privacy));
         rule(data);
-        add(data, option(R.drawable.v_chart, "导出分析数据", "本机保存 JSON，默认隐藏商户、商品和个人备注",
-            () -> new ExportDialog(host).choose()));
-        rule(data);
-        add(data, toggle(R.drawable.v_hide, "阻止截屏", "在账本界面禁止系统截屏和录屏", options.privateMode(), () -> {
+        add(data, toggle(R.drawable.v_hide, "阻止截屏", "在账本界面禁止截屏和录屏", options.privateMode(), () -> {
             options.privateMode(!options.privateMode());
             host.secure();
             host.render();
         }));
         rule(data);
-        add(data, option(R.drawable.v_lock, "隐私与数据保存", "本机加密 · 汇率与应用更新可单独设置", this::privacy));
-        add(page, data);
-        gap(page, 18);
-        TextView note = small("静账   " + updates.installed() + "    /    本地版");
-        note.setGravity(android.view.Gravity.CENTER);
-        add(page, note);
+        add(data, tile(R.drawable.v_download, "导出分析数据", "保存到本机", () -> new ExportDialog(host).choose()));
+        LinearLayout general = section("通用");
+        add(general, toggle(R.drawable.v_sun, "减少动效", "停止星环旋转和页面过渡", options.reducedMotion(), () -> {
+            options.reducedMotion(!options.reducedMotion());
+            host.render();
+        }));
+        rule(general);
+        AppUpdates updates = host.ledger().updates();
+        add(general, tile(R.drawable.v_info, "检查更新", updates.available() ? "发现新版" : updates.installed(),
+            host::checkUpdates));
+        rule(general);
+        add(general, tile(R.drawable.v_book, "图标许可", "Lucide", this::licenses));
     }
 
-    /**
-     * 跟随系统实际授权状态，不把通知监听授权当作发送通知的权限。
-     */
+    private void licenses() {
+        try (java.io.BufferedReader lines = new java.io.BufferedReader(new java.io.InputStreamReader(
+            host.getResources().openRawResource(R.raw.icon_license), java.nio.charset.StandardCharsets.UTF_8))) {
+            StringBuilder content = new StringBuilder();
+            String line;
+            while ((line = lines.readLine()) != null) {
+                content.append(line).append('\n');
+            }
+            showPrivate(new AlertDialog.Builder(host).setTitle("图标许可").setMessage(content)
+                .setPositiveButton("关闭", null));
+        } catch (java.io.IOException unreadable) {
+            host.message("暂时无法读取图标许可");
+        }
+    }
+
+    private void diagnose() {
+        LinearLayout title = header(page, "守护排查");
+        title.addView(pill("重新检测", GREEN, WHITE, host::render));
+        gap(page, 12);
+        center(page, connection(), 22, INK, true);
+        gap(page, 8);
+        center(page, connected ? "检查交易应用是否提供了带金额的提醒" : "监听暂停或断开时，新付款可能漏记", 13, SUB, false);
+        LinearLayout checks = section("逐项检查");
+        add(checks, tile(R.drawable.v_bell, "通知使用权", access ? "已授权" : "需授权", host::notificationAccess));
+        rule(checks);
+        add(checks, toggle(R.drawable.v_ledger, "自动记账", "识别已开启的来源", options.enabled(), host::switchAutomatic));
+        rule(checks);
+        add(checks, toggle(R.drawable.v_safe, "常驻守护", "保留后台状态通知", options.guard(), host::guard));
+        rule(checks);
+        add(checks, tile(R.drawable.v_phone, "小米后台设置", "自启动与省电", () -> host.open(MainActivity.BACKGROUND)));
+        rule(checks);
+        add(checks, tile(R.drawable.v_layers, "记账来源", sourceCount(), () -> host.open(MainActivity.SOURCES)));
+        LinearLayout guide = section("断开期间的消费");
+        add(guide, option(R.drawable.v_ledger, "查看账本", "恢复监听后可能仍有漏记，可导入个人账单或手动补记。",
+            () -> host.ledgerMonth(YearMonth.now(ZONE))));
+        rule(guide);
+        add(guide, tile(R.drawable.v_download, "账单补漏", "先预览再导入", host::chooseBill));
+        gap(page, 15);
+        repair(page);
+        gap(page, 10);
+        add(page, pill("手动补记一笔", GREEN, WHITE, () -> host.editor(null)));
+    }
+
     private void reviewAlerts(LinearLayout capture) {
         boolean on = options.reviewAlerts();
         boolean allowed = host.ledger().alerts().available();
@@ -150,68 +344,113 @@ final class SettingsPage extends Ui {
         gap(capture, 12);
     }
 
-    private void status() {
-        LinearLayout block = column();
-        block.setBackground(surface(connected ? 0xFFDFF1E8 : 0xFFFFF0DC, 20));
-        pad(block, 18, 17);
-        LinearLayout line = row();
-        int tone = connected ? GREEN : AMBER;
-        String name = "尚未开启";
-        if (connected) {
-            name = "通知监听已连接";
-        } else if (options.enabled()) {
-            name = access ? "等待系统连接" : "等待通知授权";
-        }
-        line.addView(glyph(connected ? R.drawable.v_shield : R.drawable.v_bell, tone, 22));
-        gap(line, 9);
-        fill(line, text(name, 17, tone, true));
-        add(block, line);
-        gap(block, 10);
-        if (connected) {
-            String last = "已就绪，等待新的交易提醒";
-            for (Entry entry : host.ledger().entries()) {
-                if (entry.fromNotification()) {
-                    last = "最近识别的交易  " + STAMP.format(local(entry.getTime()));
-                    break;
-                }
-            }
-            add(block, text(last, 13, SUB, false));
-            gap(block, 5);
-            add(block, small("微信和支付宝的页面识别状态见下方。"));
-        } else if (!options.enabled()) {
-            add(block, text("明确的扣款会自动入账。需要你判断时，可以通过通知栏提醒。", 13, INK, false));
-            gap(block, 13);
-            add(block, primary("开启自动记账", host::switchAutomatic));
-        } else if (!access) {
-            add(block, text("请在系统中允许「静账 · 本地记账」读取通知。", 13, INK, false));
-            gap(block, 13);
-            add(block, primary("前往系统授权", host::notificationAccess));
-        } else {
-            add(block, small("检查通知使用权，系统可能需要一点时间恢复。"));
-            gap(block, 13);
-            add(block, primary("尝试重连", () -> {
-                options.reconnect();
-                host.message("已请求系统重新连接");
-            }));
-        }
-        if (host.ledger().failed()) {
-            gap(block, 12);
-            add(block, text("账本写入暂停，请回到账本重试。", 13, RED, true));
-        }
-        add(page, block);
+    private void background() {
+        header(page, "小米后台设置");
+        LinearLayout background = card();
+        add(background, option(R.drawable.v_settings, "应用信息", "查看自启动和省电策略", this::appInfo));
+        rule(background);
+        add(background, option(R.drawable.v_bell, "通知使用权", access ? "已授权，可随时撤销" : "尚未授权",
+            host::notificationAccess));
+        rule(background);
+        add(background, option(R.drawable.v_question, "澎湃 OS 设置指南", "减少断线与漏记", this::help));
+        add(page, background);
     }
 
-    private View toggle(int icon, String name, String hint, boolean active, Runnable action) {
-        LinearLayout item = option(icon, name, hint, null);
-        Switch control = new Switch(host);
-        control.setChecked(active);
-        control.setClickable(false);
-        control.setFocusable(false);
-        control.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        gap(item, 6);
-        item.addView(control);
-        item.setContentDescription(name + (active ? "，已开启" : "，已关闭") + "。" + hint);
-        return tap(item, 0, 12, action);
+    private void currency() {
+        header(page, "统计口径与汇率");
+        LinearLayout rules = card();
+        pair(rules, "统计货币", "人民币");
+        rule(rules);
+        pair(rules, "净支出", "支出减去到账退款");
+        rule(rules);
+        pair(rules, "不计入收支", "转账、还款、定投本金和待核对项");
+        rule(rules);
+        pair(rules, "外币参考价", "显示 ≈，可改为银行结算额");
+        add(page, rules);
+        gap(page, 12);
+        LinearLayout currency = card();
+        String rates = options.onlineRates() ? "只下载整张公开汇率表，不发送交易信息" : "仅用有效缓存，无汇率时保留原币";
+        add(currency, toggle(R.drawable.v_wallet, "联网更新汇率", rates, options.onlineRates(), () -> {
+            options.onlineRates(!options.onlineRates());
+            host.ledger().rates().request(false);
+            host.render();
+        }));
+        rule(currency);
+        add(currency, option(R.drawable.v_question, "人民币折算", host.ledger().rates().status(), this::exchange));
+        add(page, currency);
+    }
+
+    /**
+     * 按真实扣款账户分摊组合支付，查账依然展示原始整笔消费。
+     */
+    private void accounts() {
+        header(page, "资金账户");
+        YearMonth current = YearMonth.now(ZONE);
+        LedgerStats month = LedgerStats.month(host.ledger().entries(), current);
+        add(page, small("本月支出按实际资金来源分摊，点账户查看关联账目。"));
+        gap(page, 15);
+        LinearLayout list = card();
+        List<Map.Entry<String, Long>> accounts = month.distribution(true);
+        if (accounts.isEmpty()) {
+            pad(list, 16, 18);
+            add(list, small("本月还没有已入账的支出"));
+        }
+        for (Map.Entry<String, Long> item : accounts) {
+            if (list.getChildCount() > 0) {
+                rule(list);
+            }
+            add(list, tile(R.drawable.v_bank, item.getKey(), shown(item.getValue()),
+                () -> host.account(item.getKey(), current)));
+        }
+        add(page, list);
+        gap(page, 16);
+        add(page, pill("查看其他月份", GREEN, WHITE, () -> host.summary(current)));
+    }
+
+    /**
+     * 本机洞察的授权独立于账本展示、导出和网络权限。
+     */
+    private void scope() {
+        header(page, "AI 与隐私");
+        star(page, 72);
+        gap(page, 8);
+        center(page, "你决定助理能看到什么", 20, INK, true);
+        gap(page, 9);
+        center(page, "当前使用本机规则计算，未接入联网模型。", 13, SUB, false);
+        LinearLayout choices = section("允许分析的内容");
+        add(choices, toggle(R.drawable.v_chart, "分类汇总与趋势", "收支总额、笔数和同期变化",
+            options.summaries(), () -> {
+                options.summaries(!options.summaries());
+                host.privacyChanged();
+            }));
+        rule(choices);
+        add(choices, toggle(R.drawable.v_ledger, "单笔账目", "金额、时间、商户及商品，用于订阅建议和明细",
+            options.individual(), () -> {
+                if (!options.summaries()) {
+                    host.message("请先开启分类汇总与趋势");
+                    return;
+                }
+                options.individual(!options.individual());
+                host.privacyChanged();
+            }));
+        rule(choices);
+        add(choices, toggle(R.drawable.v_message, "个人备注", "仅在本机问答时匹配你输入的关键词",
+            options.notes(), () -> {
+                if (!options.individual()) {
+                    host.message("请先开启单笔账目");
+                    return;
+                }
+                options.notes(!options.notes());
+                host.privacyChanged();
+            }));
+        LinearLayout limits = section("联网与记忆");
+        pair(limits, "联网分析", "未接入");
+        rule(limits);
+        pair(limits, "长期记忆", "不保存问答和偏好");
+        gap(page, 16);
+        add(page, small("通知原文、银行卡号、支付凭证和聊天内容不参与分析。助理不会改账或代你取消订阅。"));
+        gap(page, 10);
+        add(page, small("以上设置只影响助理。你仍可在账本中查询、统计和手动导出。"));
     }
 
     private void source(LinearLayout list, Source source, String name, String description) {
@@ -221,20 +460,14 @@ final class SettingsPage extends Ui {
         LinearLayout line = row();
         pad(line, 0, 11);
         LinearLayout copy = labels(name, description);
-        if (connected) {
-            TextView state = small(host.ledger().capture().describe(source, options.since(source)));
-            state.setTextColor(GREEN);
-            state.setVisibility(control.isChecked() ? View.VISIBLE : View.GONE);
+        if (connected && control.isChecked()) {
             gap(copy, 4);
-            add(copy, state);
-            control.setOnCheckedChangeListener((view, checked) -> {
-                options.setSource(source, checked);
-                state.setText(host.ledger().capture().describe(source, options.since(source)));
-                state.setVisibility(checked ? View.VISIBLE : View.GONE);
-            });
-        } else {
-            control.setOnCheckedChangeListener((view, checked) -> options.setSource(source, checked));
+            add(copy, small(host.ledger().capture().describe(source, options.since(source))));
         }
+        control.setOnCheckedChangeListener((view, checked) -> {
+            options.setSource(source, checked);
+            host.render();
+        });
         fill(line, copy);
         line.addView(control);
         line.setOnClickListener(target -> control.toggle());
@@ -242,27 +475,43 @@ final class SettingsPage extends Ui {
     }
 
     private void sources() {
-        LinearLayout list = column();
-        pad(list, 23, 14);
-        String scope = connected ? "显示本次运行各渠道最近一条提醒的处理结果，关闭重开此页可刷新。不保存原文。"
-            : "按应用来源筛选，调整立即生效。系统权限的可见范围仍由 Android 管理。";
-        add(list, small(scope));
-        gap(list, 6);
+        LinearLayout top = header(page, "记账来源");
+        top.addView(pill(sourceCount(), GREEN, WHITE, host::notificationAccess));
+        add(page, small("通知来源按应用分组，修改立即生效。点右上角检查系统通知使用权。"));
+        LinearLayout list = section("通知识别");
+        source(list, Source.ALIPAY, "支付宝", "支付、退款和转账");
+        source(list, Source.WECHAT, "微信支付", "支付及银行提醒");
         source(list, Source.CMB, "招商银行", "招商银行、掌上生活");
         source(list, Source.BOCOM, "交通银行", "交通银行、买单吧");
         source(list, Source.CGB, "广发银行", "广发银行、发现精彩");
-        rule(list);
-        source(list, Source.WECHAT, "微信支付", "支付及银行提醒，也控制另行授权的微信支付页识别");
-        source(list, Source.ALIPAY, "支付宝", "支付提醒，也控制单独授权的支付宝结果识别");
-        source(list, Source.UNION, "云闪付", "");
+        source(list, Source.UNION, "云闪付", "付款与扣款通知");
         source(list, Source.MI, "小米钱包", "含小米智能卡");
-        rule(list);
         source(list, Source.MEITUAN, "外卖和购物", "美团、淘宝闪购、饿了么、淘宝、京东、拼多多。配送进度只补信息");
-        source(list, Source.MESSAGE, "银行短信通知", "仅匹配三家银行提醒，不读取短信箱。短信来源可能被冒用，请定期核对。");
-        ScrollView content = new ScrollView(host);
-        content.addView(list);
-        new AlertDialog.Builder(host).setTitle("记账来源").setView(content)
-            .setPositiveButton("完成", null).setOnDismissListener(dialog -> host.render()).show();
+        source(list, Source.MESSAGE, "银行短信通知", "仅匹配三家银行通知，不读取短信箱。短信来源可能被冒用。");
+        heading(page, "微信补漏");
+        LinearLayout wechat = card();
+        add(wechat, toggle(R.drawable.v_wallet, "微信支付页识别", pageState(), options.pages(), this::pages));
+        if (options.pages() && !WechatPageService.connected()) {
+            add(wechat, pill("去系统开启无障碍服务", GREEN, MINT, this::openAccessibility));
+            gap(wechat, 10);
+        }
+        rule(wechat);
+        add(wechat, option(R.drawable.v_question, "转账、红包漏记排查", "用已有的单笔详情检测，无需再次付款", this::wechatHelp));
+        add(page, wechat);
+
+        heading(page, "支付宝补漏");
+        LinearLayout alipay = card();
+        add(alipay, toggle(R.drawable.v_wallet, "支付宝支付结果识别", alipayState(), options.alipayPages(),
+            this::alipayPages));
+        if (options.alipayPages() && !AlipayPageService.connected()) {
+            add(alipay, pill("去系统授权支付宝结果识别", GREEN, MINT, this::openAlipayAccess));
+            gap(alipay, 10);
+        }
+        rule(alipay);
+        add(alipay, option(R.drawable.v_question, "碰一碰漏记排查", "核对实付和立减，查看最近一次识别结果", this::alipayHelp));
+        add(page, alipay);
+        gap(page, 14);
+        add(page, small("支付页需单独授权，只在本机识别。跳过聊天、输入和密码页，不截屏、不代点。"));
     }
 
     private void appInfo() {

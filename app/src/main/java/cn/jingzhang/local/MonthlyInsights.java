@@ -284,7 +284,7 @@ final class MonthlyInsights extends Ui {
             String note = liveIssue.isEmpty() ? "查看钱包来源及最近识别结果" : liveIssue;
             add(box, option(R.drawable.v_shield, "检查记账守护", note, () -> {
                 dialog.dismiss();
-                host.navigate(MainActivity.SETTINGS);
+                host.navigate(MainActivity.GUARD);
             }));
         }
         if (quality.review() > 0) {
@@ -405,11 +405,7 @@ final class MonthlyInsights extends Ui {
         String period = recent ? "近三次付款" : month.getMonthValue() + " 月付款";
         showPrivate(new AlertDialog.Builder(host)
             .setTitle(group.merchant() + " · " + period)
-            .setItems(labels, (dialog, index) -> host.editor(items.get(index)))
+            .setItems(labels, (dialog, index) -> host.detail(items.get(index)))
             .setNegativeButton("关闭", null));
-    }
-
-    private String shown(long value) {
-        return host.masked() ? "••••" : yuan(value);
     }
 }
