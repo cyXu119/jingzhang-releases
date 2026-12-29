@@ -1,0 +1,22 @@
+.gradle/
+**/build/
+.idea/
+*.iml
+local.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+*.idsig
+
+# 本地账本、分析导出与签名材料
+Jingzhang_*.json
+*.db
+*.db-*
+*.p12
+*.pem
+*.key
+keystore.properties
+signing.properties
+.env
+.env.*

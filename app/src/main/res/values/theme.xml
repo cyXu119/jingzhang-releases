@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">静账</string>
+    <string name="listener_name">静账 · 本地记账</string>
+    <string name="page_label">静账 · 微信支付页识别</string>
+    <string name="page_explanation">用于个人自动记账。在微信三个共用窗口中，系统搜索不完整时，在本机逐个比对可见控件的固定交易标记。只从支付结果和单笔详情提取记账字段。不保留原文，不点击、不截屏、不检查聊天。微信不提供可读内容时无法记账。可随时关闭。</string>
+    <string name="alipay_page_label">静账 · 支付宝支付结果识别</string>
+    <string name="alipay_page_explanation">仅用于个人本地记账。只接收支付宝窗口事件，在本机核对固定标记。确认是付款成功页后提取实付金额、商户和付款方式。跳过输入、密码及敏感页面，不保存原文、不截屏、不点击。可随时关闭。</string>
+    <color name="brand">#115748</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#17614F</item>
+        <item name="android:colorPrimary">#115748</item>
+        <item name="android:windowBackground">#F5F6F2</item>
+        <item name="android:statusBarColor">#F5F6F2</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>
