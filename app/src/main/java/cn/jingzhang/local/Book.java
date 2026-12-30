@@ -172,6 +172,13 @@ final class Book {
             classify(joined);
             return Arrays.asList(joined, removed(pending, true));
         }
+        Entry previous = get(incoming.getId());
+        if (previous == null || previous.awaitingAmount()) {
+            List<Entry> group = debitGroup(incoming, false);
+            if (!group.isEmpty()) {
+                return CombinedDebit.join(group);
+            }
+        }
         boolean total = incoming.getFunding() != null;
         if (total && incoming.getFunding().linked()) {
             return Collections.singletonList(incoming);
@@ -205,6 +212,30 @@ final class Book {
         }
         result.add(joined);
         return result;
+    }
+
+    /**
+     * 用待写入的新凭证和附近的已入账记录核对合并扣款，不在预览时改动索引。
+     */
+    List<Entry> debitGroup(Entry focus, boolean history) {
+        if (!CombinedDebit.candidate(focus, history)) {
+            return Collections.emptyList();
+        }
+        long time = focus.getTime();
+        long radius = CombinedDebit.window(history) * 2;
+        List<Entry> nearby = new ArrayList<>();
+        nearby.add(focus);
+        for (List<Entry> rows : byTime.subMap(time - radius, true, time + radius, true).values()) {
+            for (Entry row : rows) {
+                if (!row.getId().equals(focus.getId()) && CombinedDebit.relevant(row)) {
+                    nearby.add(row);
+                }
+            }
+        }
+        if (nearby.stream().anyMatch(row -> included(row) || refunded.containsKey(row.getId()))) {
+            return Collections.emptyList();
+        }
+        return CombinedDebit.match(nearby, history);
     }
 
     /**
@@ -453,6 +484,37 @@ final class Book {
         return changed ? copy : null;
     }
 
+    /**
+     * 总额已退出可见流水后，银行短信和应用通知仍可能先后到达。
+     * 只沿明细找到同卡、同额、不同来源的唯一原凭证，防止补发通知再记一次。
+     */
+    private Entry supplementDebit(Entry incoming) {
+        if (!CombinedDebit.candidate(incoming, true)) {
+            return null;
+        }
+        long time = incoming.getTime();
+        long span = SAME_ISSUER_WINDOW + CombinedDebit.window(true);
+        Entry match = null;
+        for (List<Entry> entries : byTime.subMap(time - span, true, time + span, true).values()) {
+            for (Entry item : entries) {
+                if (item.getDebitId().isEmpty()) {
+                    continue;
+                }
+                Entry bank = get(item.getDebitId());
+                if (bank == match || !CombinedDebit.sameCard(bank, incoming, SAME_ISSUER_WINDOW)) {
+                    continue;
+                }
+                if (score(bank, incoming) == CONFIDENT) {
+                    if (match != null) {
+                        return null;
+                    }
+                    match = bank;
+                }
+            }
+        }
+        return match == null ? null : merge(match, incoming);
+    }
+
     private Entry find(Entry incoming) {
         long window = incoming.from(Source.Family.BILL) ? STATEMENT_WINDOW : PAYMENT_WINDOW;
         long time = incoming.getTime();
@@ -484,6 +546,9 @@ final class Book {
                 match = candidate;
                 strength = score;
             }
+        }
+        if (count == 0 && reminders == 0) {
+            return supplementDebit(incoming);
         }
         if (count == 0) {
             return reminders == 1 ? merge(reminder, incoming) : null;
@@ -599,7 +664,8 @@ final class Book {
     private static int score(Entry a, Entry b) {
         if (ServiceNotice.present(a) || ServiceNotice.present(b)) {
             if (ServiceNotice.matches(a, b)) {
-                return protectedRow(a) || a.details().hasPersonalDetails() ? AMBIGUOUS : CONFIDENT;
+                boolean locked = protectedRow(a) || !a.getDebitId().isEmpty();
+                return locked || a.details().hasPersonalDetails() ? AMBIGUOUS : CONFIDENT;
             }
             if (!b.from(Source.Family.BILL) && !b.from(Source.Family.RECEIPT)) {
                 return NO_MATCH;
@@ -1072,7 +1138,8 @@ final class Book {
         }
         Funding existing = result.getFunding();
         boolean unallocated = existing == null || existing.cents() == null;
-        if (unallocated && extra.getFunding() != null) {
+        boolean canAllocate = unallocated && result.getDebitId().isEmpty();
+        if (canAllocate && extra.getFunding() != null) {
             result.setFunding(extra.getFunding());
         }
         boolean betterShop = extra.from(Source.Family.ORDER)

@@ -248,6 +248,9 @@ final class Funding {
     }
 
     static boolean possible(Entry total, Entry part) {
+        if (!total.getDebitId().isEmpty() || !part.getDebitId().isEmpty()) {
+            return false;
+        }
         if (total.getForeign() != null || part.getForeign() != null) {
             return false;
         }

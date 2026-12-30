@@ -911,6 +911,10 @@ final class EntryEditor extends Ui {
         if (saving) {
             return;
         }
+        if (!original.getDebitId().isEmpty()) {
+            host.message("请先在账目详情中分开银行扣款");
+            return;
+        }
         if (original.getFunding() != null && original.getFunding().linked()) {
             host.message("请先取消合并，再选择要移除的记录");
             return;

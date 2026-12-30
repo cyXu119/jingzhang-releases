@@ -25,6 +25,10 @@ final class CleanupPlan {
 
     enum Action {
         /**
+         * 一笔银行扣款与两条支付宝交易重复计入了支出。
+         */
+        COMBINED_DEBIT,
+        /**
          * 两笔都已计入支出。
          */
         DUPLICATE,
@@ -52,7 +56,7 @@ final class CleanupPlan {
          */
         final Action action;
         /**
-         * 依次为保留项及补充凭证。定投组中的记录分别保留。
+         * 合并扣款组第一条是总额，其后为保留的两笔明细。定投组各自保留。
          */
         final List<Entry> rows;
         /**
@@ -76,7 +80,8 @@ final class CleanupPlan {
             if (action == Action.INVESTMENT) {
                 reduction = rows.stream().mapToLong(Entry::expense).sum();
             } else {
-                reduction = action == Action.DUPLICATE ? rows.get(0).getCents() : 0L;
+                boolean duplicate = action == Action.DUPLICATE || action == Action.COMBINED_DEBIT;
+                reduction = duplicate ? rows.get(0).getCents() : 0L;
             }
         }
     }
@@ -121,6 +126,12 @@ final class CleanupPlan {
             }
         }
         net = total;
+        for (Entry row : current) {
+            List<Entry> group = book.debitGroup(row, true);
+            if (!group.isEmpty() && group.stream().noneMatch(item -> linked.containsKey(item.getId()))) {
+                offer(Action.COMBINED_DEBIT, group);
+            }
+        }
         duplicatePages(current, linked);
         repeatedDebits(current, linked);
         orders(current);
@@ -218,7 +229,7 @@ final class CleanupPlan {
     private static boolean ordinary(Entry row) {
         boolean single = row.getFunding() == null && row.separateParts().isEmpty();
         boolean automatic = row.getForeign() == null && !row.from(Source.Family.MANUAL);
-        return single && automatic && row.getRelated().isEmpty();
+        return single && automatic && row.getRelated().isEmpty() && row.getDebitId().isEmpty();
     }
 
     private static boolean pagePair(Entry bank, Entry page) {
@@ -355,7 +366,9 @@ final class CleanupPlan {
                     return Collections.emptyList();
                 }
             }
-            if (group.action == Action.CATEGORY) {
+            if (group.action == Action.COMBINED_DEBIT) {
+                changes.addAll(CombinedDebit.join(group.rows));
+            } else if (group.action == Action.CATEGORY) {
                 changes.add(group.suggestion.copy());
             } else if (group.action == Action.INVESTMENT) {
                 for (Entry original : group.rows) {

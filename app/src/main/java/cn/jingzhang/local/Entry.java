@@ -109,9 +109,14 @@ final class Entry {
     private Boolean edited = false;
 
     /**
-     * 已移除的记录只保留重放识别码。
+     * 已移除记录只保留重放识别码。被明细替代的银行总额保留原凭证，供拆分恢复。
      */
     private Boolean ignored = false;
+
+    /**
+     * 两条支付宝明细共同对应的银行扣款编号。未合并时为空。
+     */
+    private String debitId = "";
 
     /**
      * 可选的组合支付明细，旧版账目不含此字段。
@@ -143,11 +148,20 @@ final class Entry {
         result.related = related;
         result.edited = edited;
         result.ignored = ignored;
+        result.debitId = debitId;
         result.funding = funding;
         result.separateParts.addAll(separateParts);
         result.sources.addAll(sources);
         result.signatures.addAll(signatures);
         return result;
+    }
+
+    String getDebitId() {
+        return debitId;
+    }
+
+    void setDebitId(String value) {
+        debitId = value;
     }
 
     Funding getFunding() {

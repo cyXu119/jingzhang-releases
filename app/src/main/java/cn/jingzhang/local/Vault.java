@@ -245,6 +245,9 @@ final class Vault extends SQLiteOpenHelper {
         json.put("related", row.getRelated());
         json.put("edited", row.getEdited());
         json.put("ignored", row.getIgnored());
+        if (!row.getDebitId().isEmpty()) {
+            json.put("debitId", row.getDebitId());
+        }
         Funding split = row.getFunding();
         if (split != null) {
             JSONObject data = new JSONObject();
@@ -288,6 +291,7 @@ final class Vault extends SQLiteOpenHelper {
         row.setRelated(json.getString("related"));
         row.setEdited(json.getBoolean("edited"));
         row.setIgnored(json.getBoolean("ignored"));
+        row.setDebitId(json.optString("debitId", ""));
         JSONObject details = json.optJSONObject("details");
         row.details().restore(row, details);
         if (details == null && !row.getIgnored()) {

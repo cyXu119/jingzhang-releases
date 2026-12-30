@@ -68,6 +68,7 @@ final class CleanupDialog extends Ui {
 
     private static String section(CleanupPlan.Action action) {
         return switch (action) {
+            case COMBINED_DEBIT -> "银行合并扣款";
             case DUPLICATE -> "疑似重复入账";
             case INVESTMENT -> "规律扣款";
             case ORDER -> "订单与扣款核对";
@@ -98,6 +99,8 @@ final class CleanupDialog extends Ui {
     static String headingText(CleanupPlan.Group group, boolean masked) {
         String total = money(group.rows.get(0).getCents(), masked);
         return switch (group.action) {
+            case COMBINED_DEBIT -> total + "  =  " + money(group.rows.get(1).getCents(), masked)
+                + "  +  " + money(group.rows.get(2).getCents(), masked);
             case DUPLICATE -> total + "  ·  两笔只计一次";
             case INVESTMENT -> group.rows.size() + " 笔 × " + total + "  ·  标为基金定投";
             case ORDER, RECEIPT -> total + "  ·  合并凭证，金额不变";
@@ -107,7 +110,12 @@ final class CleanupDialog extends Ui {
 
     static String description(CleanupPlan.Group group, boolean masked) {
         List<String> lines = new ArrayList<>();
-        if (group.action == CleanupPlan.Action.INVESTMENT) {
+        if (group.action == CleanupPlan.Action.COMBINED_DEBIT) {
+            Entry bank = group.rows.get(0);
+            String account = masked ? "" : "  ·  " + bank.getAccount();
+            lines.add(STAMP.format(local(bank.getTime())) + account);
+            lines.add("保留两笔支付宝明细，银行总额不再计入支出。");
+        } else if (group.action == CleanupPlan.Action.INVESTMENT) {
             Entry first = group.rows.get(0);
             String account = masked ? "" : " · " + first.getAccount();
             lines.add(first.getChannel() + account + "\n仅在以下扣款都是基金定投时勾选，日常消费请跳过。");
@@ -148,7 +156,7 @@ final class CleanupDialog extends Ui {
         int evidence = 0;
         int categories = 0;
         for (CleanupPlan.Group group : groups) {
-            if (group.action == CleanupPlan.Action.DUPLICATE) {
+            if (group.action == CleanupPlan.Action.DUPLICATE || group.action == CleanupPlan.Action.COMBINED_DEBIT) {
                 duplicate += group.reduction;
             } else if (group.action == CleanupPlan.Action.INVESTMENT) {
                 investment += group.reduction;

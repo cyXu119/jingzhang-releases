@@ -32,6 +32,7 @@ final class EntryPage extends Ui {
                 bar.addView(iconPill(R.drawable.v_pencil, "编辑", () -> host.editor(entry)));
                 hero(page, entry);
                 attributes(page, entry);
+                debit(page, entry);
                 evidence(page, entry);
                 String note = entry.details().note();
                 if (!note.isEmpty()) {
@@ -49,6 +50,33 @@ final class EntryPage extends Ui {
         center(page, host.masked() ? "当前已隐藏金额" : "账目已移除或已并入其他记录", 15, SUB, false);
         gap(page, 20);
         add(page, primary("返回", host::backPage));
+    }
+
+    /**
+     * 明细展示银行实际合扣金额。若是三笔独立消费，可以从任意一笔明细恢复。
+     */
+    private void debit(LinearLayout page, Entry entry) {
+        if (entry.getDebitId().isEmpty()) {
+            return;
+        }
+        for (Entry other : host.ledger().entries()) {
+            if (entry.getId().equals(other.getId()) || !entry.getDebitId().equals(other.getDebitId())) {
+                continue;
+            }
+            String total = yuan(entry.getCents() + other.getCents());
+            String details = yuan(entry.getCents()) + " + " + yuan(other.getCents());
+            gap(page, 12);
+            LinearLayout box = card();
+            add(box, option(R.drawable.v_layers, "银行合并扣款 " + total, details + "，总额未重复计入",
+                () -> showPrivate(new Sheet.Builder(host)
+                    .setTitle("将银行扣款单独入账？")
+                    .setMessage("仅当这是三笔独立消费时分开。支出将增加 " + total + "，两笔支付宝明细保留。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("分开记账", (dialog, which) ->
+                        host.ledger().separateDebit(entry, other, host::message)))));
+            add(page, box);
+            return;
+        }
     }
 
     private void hero(LinearLayout page, Entry entry) {

@@ -410,6 +410,10 @@ public final class LedgerApp extends Application {
                 respond(callback, "账目已更新，请重新打开");
                 return;
             }
+            if (CombinedDebit.termsChanged(before, after)) {
+                respond(callback, "请先在账目详情中分开银行扣款");
+                return;
+            }
             CategoryRules next = null;
             if (remember) {
                 next = rules.copy();
@@ -477,6 +481,24 @@ public final class LedgerApp extends Application {
             Entry after = Funding.separate(total, split.partId());
             String message = split.linked() ? "已恢复为两笔独立记录" : "已取消分摊";
             respond(callback, save(Collections.singletonList(after)) ? message : "暂时无法保存");
+        });
+    }
+
+    /**
+     * 两条明细必须仍是预览时的版本，避免用户确认期间覆盖新的凭证。
+     */
+    void separateDebit(Entry first, Entry second, Consumer<String> callback) {
+        worker.execute(() -> {
+            if (!ready() || !canResolve(first, second)) {
+                respond(callback, "账目已更新，请重新打开");
+                return;
+            }
+            List<Entry> changes = CombinedDebit.separate(book.get(first.getDebitId()), first, second);
+            if (changes.isEmpty()) {
+                respond(callback, "合并扣款已变化，请重新查看");
+                return;
+            }
+            respond(callback, save(changes) ? "已分开，银行扣款单独计入支出" : "暂时无法保存");
         });
     }
 
@@ -595,6 +617,10 @@ public final class LedgerApp extends Application {
         worker.execute(() -> {
             if (!ready() || !canResolve(pending, original)) {
                 respond(callback, "账目已更新，请重新打开");
+                return;
+            }
+            if (!pending.getDebitId().isEmpty()) {
+                respond(callback, "请先在账目详情中分开银行扣款");
                 return;
             }
             List<Entry> actions = new ArrayList<>();
