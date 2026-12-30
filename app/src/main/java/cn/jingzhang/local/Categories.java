@@ -20,6 +20,8 @@ final class Categories {
     static final String PRODUCT = "商品";
     static final String PLATFORM = "平台推断";
     static final String NOTIFICATION = "通知关键词";
+    static final String HISTORY = "相同商户的历史手选分类";
+    private static final String RENEWAL_BASIS = "续费标记";
     private static final int MIN_SHOP_LENGTH = 2;
     private static final String RENEWAL = "自动续费";
     private static final String MEDIA = "订阅/影音会员";
@@ -43,14 +45,14 @@ final class Categories {
         {"健康/药品", "药房", "药店", "大药", "医药", "买药", "药品", "布洛芬", "感冒药"},
         {"健康/医疗", "医院", "诊所", "体检", "挂号", "医疗", "门诊", "牙科", "口腔"},
         {"健康/运动", "健身", "游泳馆", "羽毛球馆"},
-        {"居家/水电燃气", "水费", "电费", "燃气", "国家电网", "南方电网"},
+        {"交通/加油充电", "加油", "中石化", "中石油", "充电桩", "充电费", "特来电"},
+        {"居家/水电燃气", "水费", "电费", "燃气", "国家电网", "南方电网", "自来水公司", "供电公司"},
         {"居家/房屋物业", "房租", "物业", "租金"},
         {"居家/通信", "宽带", "话费", "手机充值", "移动充值", "联通充值", "电信充值", "流量包", "流量充值"},
         {"居家/家政维修", "家政", "保洁", "维修费"},
         {"交通/打车", "打车", "滴滴", "网约车", "出租车", "高德出行", "曹操出行"},
         {"交通/公共交通", "地铁", "公交", "轨道交通", "通勤", "乘车码"},
         {"交通/停车过路", "停车", "高速", "通行费", "路桥费"},
-        {"交通/加油充电", "加油", "中石化", "中石油", "充电桩", "充电费"},
         {"交通/铁路", "高铁", "铁路", "12306", "火车票"},
         {"交通/骑行", "单车", "骑行"},
         {"旅行/机票", "机票", "航旅", "航空"},
@@ -70,7 +72,7 @@ final class Categories {
         {"购物/母婴", "母婴", "纸尿裤"},
         {"购物/美妆护肤", "美妆", "护肤", "化妆品"},
         {"日用/生活用品", "洗衣液", "卫生纸", "纸巾", "牙膏", "洗发水", "沐浴露", "日用品"},
-        {"日用/便利店", "便利店", "便利超市", "美宜佳", "便利蜂", "罗森便利", "全家便利", "7-eleven"},
+        {"日用/便利店", "便利店", "便利超市", "美宜佳", "便利蜂", "罗森便利", "全家便利", "7-eleven", "苏果便利", "好邻居便利"},
         {"日用/生鲜", "生鲜", "菜场", "盒马", "水果", "买菜", "菜市场", "朴朴"},
         {"日用/超市", "超市", "商超", "山姆", "沃尔玛", "大润发", "永辉", "苏果"},
         {"餐饮/咖啡茶饮", "咖啡", "奶茶", "茶饮", "茶百道", "瑞幸", "星巴克", "霸王茶姬", "蜜雪冰城", "喜茶", "库迪"},
@@ -142,8 +144,12 @@ final class Categories {
         String product = row.details().product();
         String shop = row.getMerchant();
         if (RENEWAL.equals(row.details().scene())) {
-            String context = (product + " " + shop).toLowerCase(Locale.ROOT);
-            assign(row, renewalPath(context), "续费标记");
+            String context = (product + " " + shop + " " + hint).toLowerCase(Locale.ROOT);
+            String path = renewalPath(context);
+            boolean known = RENEWAL_BASIS.equals(row.details().basis()) && !MEMBERSHIP.equals(path(row));
+            if (!known || !MEMBERSHIP.equals(path)) {
+                assign(row, path, RENEWAL_BASIS);
+            }
             return;
         }
         String platform = row.getPlatform();
@@ -180,7 +186,7 @@ final class Categories {
      * 明确续费后再细分服务类型，单纯的软件商户名不证明存在连续扣款。
      */
     private static String renewalPath(String context) {
-        if (Facts.any(context, "视频", "音乐", "爱奇艺", "优酷", "哔哩哔哩")) {
+        if (Facts.any(context, "视频", "音乐", "爱奇艺", "优酷", "哔哩哔哩", "芒果tv", "b站大会员")) {
             return MEDIA;
         }
         if (Facts.any(context, "软件", "网盘", "云存储", "chatgpt", "openai", "icloud")) {
@@ -236,7 +242,7 @@ final class Categories {
     static void assign(Entry row, String path, String reason) {
         // 闪购还可能买药、买菜。只有明确为餐食的订单才细分为外卖。
         boolean meal = "餐饮/正餐".equals(path) && !PurchaseDetails.USER.equals(reason)
-            && !PurchaseDetails.RULE.equals(reason) && !PurchaseDetails.LINK.equals(reason);
+            && !PurchaseDetails.RULE.equals(reason) && !PurchaseDetails.LINK.equals(reason) && !HISTORY.equals(reason);
         if (meal && Facts.any(row.details().scene(), "外卖", "即时配送")) {
             path = "餐饮/外卖";
         }
@@ -257,10 +263,40 @@ final class Categories {
      * 路径只用于配置与展示，未分类和手动的其他类分开显示。
      */
     static String label(Entry row) {
+        if (row.investment()) {
+            return "投资理财 · 基金定投";
+        }
         if (row.needsCategory()) {
             return UNASSIGNED;
         }
         return display(path(row));
+    }
+
+    static String investmentBasis(Entry row) {
+        return ServiceNotice.FUND_BASIS.equals(row.details().basis()) ? ServiceNotice.FUND_BASIS : PurchaseDetails.USER;
+    }
+
+    /**
+     * 用可核实的来源描述可信程度，不把交易次数换算成未经验证的概率。
+     */
+    static String confidence(Entry row) {
+        if (row.investment()) {
+            return ServiceNotice.FUND_BASIS.equals(investmentBasis(row)) ? "明确扣款" : "手动确认";
+        }
+        String basis = row.details().basis();
+        if (PurchaseDetails.USER.equals(basis) || PurchaseDetails.RULE.equals(basis)) {
+            return "手动确认";
+        }
+        if (HISTORY.equals(basis)) {
+            return "历史推断";
+        }
+        if (PLATFORM.equals(basis)) {
+            return PLATFORM;
+        }
+        if (PurchaseDetails.BILL.equals(basis)) {
+            return "账单明示";
+        }
+        return SpendingQuality.UNKNOWN.equals(SpendingQuality.purpose(row)) ? "依据不足" : "明细推断";
     }
 
     /**

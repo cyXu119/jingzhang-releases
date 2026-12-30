@@ -63,6 +63,7 @@ public final class MainActivity extends Activity {
     private static final int NOTIFICATION_PERMISSION = 52;
     private static final int EXPORT_DOCUMENT = 53;
     private static final int REVIEW_PERMISSION = 54;
+    private static final int CATEGORY_PERMISSION = 55;
     /**
      * 仅在选择保存位置期间保留本次确认的快照，不写入状态包或磁盘缓存。
      */
@@ -648,6 +649,7 @@ public final class MainActivity extends Activity {
         Options options = app.options();
         if (options.enabled()) {
             options.enable(false);
+            app.refreshCategoryAlerts();
             app.rates().request(false);
             WechatPageService.stopReading();
             AlipayPageService.stopReading();
@@ -714,6 +716,22 @@ public final class MainActivity extends Activity {
         render();
     }
 
+    void switchCategoryAlerts() {
+        boolean enabled = !app.options().categoryAlerts();
+        app.options().categoryAlerts(enabled);
+        app.refreshCategoryAlerts();
+        if (enabled && !app.categoryAlerts().available()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, CATEGORY_PERMISSION);
+            } else {
+                settings(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+            }
+        }
+        render();
+    }
+
     void allowReviewAlerts() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -748,6 +766,13 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(request, permissions, grants);
+        if (request == CATEGORY_PERMISSION) {
+            if (!app.categoryAlerts().available()) {
+                message("通知未开启，仍可在账本中分类");
+            }
+            render();
+            return;
+        }
         if (request == REVIEW_PERMISSION) {
             if (!app.alerts().available()) {
                 new Sheet.Builder(this)

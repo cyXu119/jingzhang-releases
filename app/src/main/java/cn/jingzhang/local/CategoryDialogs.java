@@ -180,7 +180,9 @@ final class CategoryDialogs extends Ui {
         List<String> labels = new ArrayList<>();
         labels.add("新建一级分类");
         labels.add("新建二级分类");
+        int manageCustom = labels.size();
         labels.add("管理自定义分类  ·  " + rules.custom().size());
+        labels.add("按手选记录学习  ·  " + (rules.learning() ? "已开启" : "已关闭"));
         List<String> keys = new ArrayList<>();
         for (Map.Entry<String, String> rule : rules.merchants().entrySet()) {
             String key = rule.getKey();
@@ -198,12 +200,28 @@ final class CategoryDialogs extends Ui {
                 name(rules, "");
             } else if (i == 1) {
                 parent(rules);
-            } else if (i < offset) {
+            } else if (i == manageCustom) {
                 custom(rules);
+            } else if (i < offset) {
+                learning(rules);
             } else {
                 rule(rules, keys.get(i - offset));
             }
         }));
+    }
+
+    private void learning(CategoryRules rules) {
+        String action = rules.learning() ? "关闭学习" : "开启学习";
+        showPrivate(new Sheet.Builder(host)
+            .setTitle("按手选记录学习")
+            .setMessage("近半年在同一商户至少 3 天手选相同分类，以后缺分类时自动补上。"
+                + "用途有分歧就跳过。关闭后保留已有分类和商户规则。")
+            .setNegativeButton("返回", (d, i) -> manage())
+            .setPositiveButton(action, (d, i) -> {
+                CategoryRules next = rules.copy();
+                next.setLearning(!rules.learning());
+                persist(rules, next, "");
+            }));
     }
 
     /**

@@ -72,6 +72,7 @@ final class CleanupDialog extends Ui {
             case INVESTMENT -> "规律扣款";
             case ORDER -> "订单与扣款核对";
             case RECEIPT -> "确认同一笔，补全明细";
+            case CATEGORY -> "补全待分类";
         };
     }
 
@@ -100,6 +101,7 @@ final class CleanupDialog extends Ui {
             case DUPLICATE -> total + "  ·  两笔只计一次";
             case INVESTMENT -> group.rows.size() + " 笔 × " + total + "  ·  标为基金定投";
             case ORDER, RECEIPT -> total + "  ·  合并凭证，金额不变";
+            case CATEGORY -> total + "  →  " + Categories.label(group.suggestion);
         };
     }
 
@@ -112,6 +114,10 @@ final class CleanupDialog extends Ui {
             for (Entry row : group.rows) {
                 lines.add(STAMP.format(local(row.getTime())));
             }
+        } else if (group.action == CleanupPlan.Action.CATEGORY) {
+            Entry row = group.suggestion;
+            lines.add(STAMP.format(local(row.getTime())) + (masked ? "" : "  ·  " + title(row)));
+            lines.add(row.details().basis());
         } else {
             for (Entry row : group.rows) {
                 String text = STAMP.format(local(row.getTime())) + "  " + row.sourceNames();
@@ -140,11 +146,14 @@ final class CleanupDialog extends Ui {
         long duplicate = 0L;
         long investment = 0L;
         int evidence = 0;
+        int categories = 0;
         for (CleanupPlan.Group group : groups) {
             if (group.action == CleanupPlan.Action.DUPLICATE) {
                 duplicate += group.reduction;
             } else if (group.action == CleanupPlan.Action.INVESTMENT) {
                 investment += group.reduction;
+            } else if (group.action == CleanupPlan.Action.CATEGORY) {
+                categories++;
             } else {
                 evidence++;
             }
@@ -160,6 +169,9 @@ final class CleanupDialog extends Ui {
         }
         if (evidence > 0) {
             lines.add("合并 " + evidence + " 组凭证，收支不变。");
+        }
+        if (categories > 0) {
+            lines.add("补全 " + categories + " 笔分类，收支不变。");
         }
         lines.add("\n仅可撤销最近一次整理。再次整理或修改涉及的账目后，原撤销记录失效。");
         return String.join("\n", lines);

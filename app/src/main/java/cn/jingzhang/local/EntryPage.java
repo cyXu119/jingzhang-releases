@@ -79,9 +79,14 @@ final class EntryPage extends Ui {
         PurchaseDetails detail = entry.details();
         if (entry.getKind() == Entry.Kind.EXPENSE || entry.getKind() == Entry.Kind.REFUND) {
             pair(box, "分类", Categories.label(entry));
+        } else if (entry.investment()) {
+            pair(box, "分类", Categories.label(entry));
+            fact(box, "统计方式", "计入本金，不计消费");
         }
-        fact(box, "商品或服务", detail.product());
-        fact(box, "交易场景", detail.scene());
+        fact(box, entry.investment() ? "基金名称" : "商品或服务", detail.product());
+        if (!entry.investment()) {
+            fact(box, "交易场景", detail.scene());
+        }
         fact(box, "交易时间", DATE.format(local(entry.getTime())));
         fact(box, "下单平台", entry.getPlatform());
         fact(box, "支付渠道", entry.getChannel());
@@ -136,7 +141,12 @@ final class EntryPage extends Ui {
         }
         PurchaseDetails info = entry.details();
         fact(sources, "时间依据", entry.timeBasis());
-        fact(sources, "分类依据", info.basis());
+        String basis = entry.investment() ? Categories.investmentBasis(entry) : info.basis();
+        fact(sources, "分类依据", basis);
+        boolean classified = entry.investment() || entry.getKind() == Entry.Kind.EXPENSE;
+        if (classified && !basis.isEmpty()) {
+            fact(sources, "用途判断", Categories.confidence(entry));
+        }
         fact(sources, "商户依据", info.merchantSource());
         fact(sources, "商品依据", info.productSource());
         fact(sources, "配送依据", info.deliveryBasis());

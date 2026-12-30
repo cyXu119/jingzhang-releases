@@ -4,6 +4,7 @@ import android.app.Application;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import org.json.JSONException;
 
@@ -43,6 +44,11 @@ public final class LedgerApp extends Application {
      * 待核对提醒与常驻守护分开控制。
      */
     private ReviewAlerts alerts;
+    /**
+     * 可选的快捷分类与待核对提醒独立，分类永远不影响入账。
+     */
+    private CategoryAlerts categoryAlerts;
+
     private ExchangeRates rates;
 
     /**
@@ -71,6 +77,7 @@ public final class LedgerApp extends Application {
         super.onCreate();
         options = new Options(this);
         alerts = new ReviewAlerts(this, worker, main);
+        categoryAlerts = new CategoryAlerts(this);
         rates = new ExchangeRates(this, worker);
         vault = new Vault(this);
         load();
@@ -92,6 +99,7 @@ public final class LedgerApp extends Application {
             }
             if (ready()) {
                 alerts.loaded(snapshot);
+                categoryAlerts.refresh();
             }
             refresh();
             rates.load();
@@ -140,6 +148,32 @@ public final class LedgerApp extends Application {
 
     ReviewAlerts alerts() {
         return alerts;
+    }
+
+    CategoryAlerts categoryAlerts() {
+        return categoryAlerts;
+    }
+
+    void refreshCategoryAlerts() {
+        worker.execute(categoryAlerts::refresh);
+    }
+
+    /**
+     * 与自动识别共用串行队列，较晚的按钮不能覆盖已经补全的分类。
+     */
+    void chooseCategory(String id, String token, int index, Runnable done) {
+        worker.execute(() -> {
+            try {
+                Entry chosen = categoryAlerts.choose(id, token, index);
+                if (chosen != null && !save(Collections.singletonList(chosen))) {
+                    Log.w("Ledger", "快捷分类未能保存");
+                }
+            } catch (RuntimeException unavailable) {
+                Log.w("Ledger", "快捷分类操作已失效");
+            } finally {
+                done.run();
+            }
+        });
     }
 
     CaptureStatus capture() {
@@ -197,7 +231,7 @@ public final class LedgerApp extends Application {
                 return;
             }
             List<Entry> changes = paymentChanges(row);
-            if (save(changes)) {
+            if (savePayment(changes)) {
                 String status = noticeOutcome(row, changes);
                 capture.observe(source, time, row.awaitingRate() ? "已记外币" : status);
                 if (row.awaitingRate()) {
@@ -246,6 +280,32 @@ public final class LedgerApp extends Application {
         return deliveries.changes(book, row);
     }
 
+    /**
+     * 只有新采集的付款才安排提醒。导入、整理、修改旧账及服务重连时的历史记录不会打扰用户。
+     */
+    private boolean savePayment(List<Entry> changes) {
+        if (!options.categoryAlerts()) {
+            return save(changes);
+        }
+        List<String> added = new ArrayList<>();
+        for (Entry row : changes) {
+            Entry before = book.get(row.getId());
+            if (before != null && !before.awaitingAmount()) {
+                continue;
+            }
+            if (CategoryAlerts.eligible(row) && CategoryAlerts.recent(row)) {
+                added.add(row.getId());
+            }
+        }
+        if (!save(changes)) {
+            return false;
+        }
+        for (String id : added) {
+            main.postDelayed(() -> worker.execute(() -> categoryAlerts.show(id)), CategoryAlerts.DELAY);
+        }
+        return true;
+    }
+
     private static String noticeOutcome(Entry incoming, List<Entry> changes) {
         if (changes.stream().anyMatch(Entry::getIgnored)) {
             return "凭证已合并";
@@ -277,7 +337,7 @@ public final class LedgerApp extends Application {
                 return;
             }
             if (WechatPageService.authorized(options, time)) {
-                boolean saved = save(paymentChanges(row));
+                boolean saved = savePayment(paymentChanges(row));
                 capture.observe(Source.WECHAT_PAGE, time, saved ? pageOutcome(row) : "保存失败");
             }
         });
@@ -309,7 +369,7 @@ public final class LedgerApp extends Application {
                 capture.observe(Source.ALIPAY_PAGE, time, "已处理过");
                 return;
             }
-            boolean saved = save(paymentChanges(row));
+            boolean saved = savePayment(paymentChanges(row));
             capture.observe(Source.ALIPAY_PAGE, time, saved ? pageOutcome(row) : "保存失败");
         });
     }
@@ -319,6 +379,9 @@ public final class LedgerApp extends Application {
             return "待核对";
         }
         if (row.getKind() == Entry.Kind.TRANSFER) {
+            if (row.investment()) {
+                return "已记基金定投";
+            }
             return WechatReceipt.SENT_TRANSFER.equals(row.getMerchant()) ? "已记转账 · 发出时待收款" : "已记转账";
         }
         if (row.getKind() == Entry.Kind.EXPENSE && Facts.GIFT.equals(row.getCategory())) {
@@ -581,7 +644,7 @@ public final class LedgerApp extends Application {
             }
             YearMonth previous = undo.isEmpty() ? null
                 : YearMonth.from(Ui.local(undo.values().iterator().next().getTime()));
-            CleanupPlan plan = new CleanupPlan(snapshot, month, revision, previous);
+            CleanupPlan plan = new CleanupPlan(book, month, revision, previous);
             main.post(() -> success.accept(plan));
         });
     }
@@ -698,6 +761,9 @@ public final class LedgerApp extends Application {
             refresh();
         }
         alerts.committed(snapshot, added);
+        if (options.categoryAlerts()) {
+            categoryAlerts.refresh();
+        }
         return true;
     }
 

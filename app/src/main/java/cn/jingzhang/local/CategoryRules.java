@@ -36,6 +36,11 @@ final class CategoryRules {
     private final Set<String> paused = new LinkedHashSet<>();
 
     /**
+     * 关闭时仍保留本人明确设置的商户规则。
+     */
+    private Boolean learning;
+
+    /**
      * 保存成功后才替换正在使用的规则。
      */
     CategoryRules copy() {
@@ -43,7 +48,24 @@ final class CategoryRules {
         next.custom.addAll(custom);
         next.merchants.putAll(merchants);
         next.paused.addAll(paused);
+        next.learning = learning;
         return next;
+    }
+
+    boolean learning() {
+        return !Boolean.FALSE.equals(learning);
+    }
+
+    void setLearning(boolean enabled) {
+        learning = enabled;
+    }
+
+    boolean exists(String path) {
+        int split = path.indexOf('/');
+        if (split < 0) {
+            return choices("").contains(path);
+        }
+        return choices(Categories.parent(path)).contains(path.substring(split + 1));
     }
 
     Map<String, String> merchants() {
@@ -161,6 +183,7 @@ final class CategoryRules {
     JSONObject encode() throws JSONException {
         JSONObject data = new JSONObject();
         data.put("custom", new JSONArray(custom));
+        data.put("learning", learning());
         JSONArray rules = new JSONArray();
         for (Map.Entry<String, String> pair : merchants.entrySet()) {
             JSONObject item = new JSONObject();
@@ -178,6 +201,7 @@ final class CategoryRules {
      */
     static CategoryRules decode(JSONObject data) throws JSONException {
         CategoryRules result = new CategoryRules();
+        result.setLearning(data.optBoolean("learning", true));
         JSONArray paths = data.getJSONArray("custom");
         for (int i = 0; i < paths.length(); i++) {
             result.custom.add(paths.getString(i));

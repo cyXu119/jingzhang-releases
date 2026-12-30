@@ -39,7 +39,11 @@ final class CleanupPlan {
         /**
          * 已入账和待核对的两张凭证。
          */
-        RECEIPT
+        RECEIPT,
+        /**
+         * 仅为缺少用途的旧消费补充分类。
+         */
+        CATEGORY
     }
 
     static final class Group {
@@ -56,7 +60,17 @@ final class CleanupPlan {
          */
         final long reduction;
 
+        /**
+         * 分类建议的预览副本，合并和定投组没有此项。
+         */
+        final Entry suggestion;
+
         private Group(Action action, List<Entry> rows) {
+            this(action, rows, null);
+        }
+
+        private Group(Action action, List<Entry> rows, Entry suggestion) {
+            this.suggestion = suggestion;
             this.action = action;
             this.rows = Collections.unmodifiableList(new ArrayList<>(rows));
             if (action == Action.INVESTMENT) {
@@ -88,9 +102,10 @@ final class CleanupPlan {
      */
     private final Set<String> used = new HashSet<>();
 
-    CleanupPlan(List<Entry> entries, YearMonth month, long version, YearMonth undoMonth) {
+    CleanupPlan(Book book, YearMonth month, long version, YearMonth undoMonth) {
         this.version = version;
         this.undoMonth = undoMonth;
+        List<Entry> entries = book.visible();
         List<Entry> current = new ArrayList<>();
         Map<String, List<Entry>> linked = new HashMap<>();
         long total = 0L;
@@ -118,6 +133,15 @@ final class CleanupPlan {
             boolean supported = Book.supportedByCard(recorded, pending) || Book.supportedByOrder(recorded, pending);
             if (supported || Book.pageEvidence(recorded, pending)) {
                 offer(Action.RECEIPT, Arrays.asList(recorded, pending));
+            }
+        }
+        for (Entry row : current) {
+            if (used.contains(row.getId()) || linked.containsKey(row.getId())) {
+                continue;
+            }
+            Entry suggestion = book.suggestCategory(row);
+            if (suggestion != null) {
+                groups.add(new Group(Action.CATEGORY, Collections.singletonList(row), suggestion));
             }
         }
     }
@@ -331,7 +355,9 @@ final class CleanupPlan {
                     return Collections.emptyList();
                 }
             }
-            if (group.action == Action.INVESTMENT) {
+            if (group.action == Action.CATEGORY) {
+                changes.add(group.suggestion.copy());
+            } else if (group.action == Action.INVESTMENT) {
                 for (Entry original : group.rows) {
                     Entry copy = original.copy();
                     copy.setKind(Entry.Kind.TRANSFER);

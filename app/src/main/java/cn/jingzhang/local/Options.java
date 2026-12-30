@@ -17,6 +17,7 @@ final class Options {
     private static final String START = "since";
     private static final String GUARD = "guard";
     private static final String REVIEW_ALERTS = "review_alerts";
+    private static final String CATEGORY_ALERTS = "category_alerts";
     private static final String WECHAT_PAGES = "wechat_page_since";
     private static final String ALIPAY_PAGES = "alipay_result_since";
     private static final String CONNECTION_TIMES = "listener_times";
@@ -101,6 +102,14 @@ final class Options {
 
     void reviewAlerts(boolean enabled) {
         prefs.edit().putBoolean(REVIEW_ALERTS, enabled).apply();
+    }
+
+    boolean categoryAlerts() {
+        return prefs.getBoolean(CATEGORY_ALERTS, false);
+    }
+
+    void categoryAlerts(boolean enabled) {
+        prefs.edit().putBoolean(CATEGORY_ALERTS, enabled).apply();
     }
 
     boolean onlineRates() {

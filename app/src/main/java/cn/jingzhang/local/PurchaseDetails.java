@@ -184,7 +184,7 @@ final class PurchaseDetails {
     }
 
     /**
-     * 仅在用户确认用途时标注定投。金额和扣款账户留在原记录上。
+     * 用户确认或收到明确的基金定投扣款结果后标注本金。
      */
     void investment() {
         scene = INVESTMENT;
@@ -193,6 +193,9 @@ final class PurchaseDetails {
     void clearInvestment() {
         if (INVESTMENT.equals(scene)) {
             scene = null;
+            if (ServiceNotice.FUND_BASIS.equals(basis)) {
+                classify("", "");
+            }
         }
     }
 
@@ -274,7 +277,7 @@ final class PurchaseDetails {
     void readScene(String text) {
         if (Facts.any(text, "碰一下立减", "碰一碰支付", "碰一下支付", "碰一碰立减")) {
             scene = TOUCH;
-        } else if (Facts.any(text, "自动续费", "连续包月", "连续包季", "连续包年")) {
+        } else if (Facts.any(text, "自动续费", "连续包月", "连续包季", "连续包年", "会员续费成功")) {
             scene = "自动续费";
         } else if (text.contains("淘宝闪购")) {
             scene = "即时配送";

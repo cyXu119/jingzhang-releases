@@ -122,6 +122,10 @@ final class PaymentParser {
         }
         if (source == Source.ALIPAY) {
             text = alipayText(text);
+            if (ServiceNotice.fundMessage(text)) {
+                String debit = ServiceNotice.removeConfirmation(text);
+                return REJECT.matcher(debit).find() ? null : ServiceNotice.fund(debit, time, notificationId);
+            }
         }
         // 外卖和购物平台会在同一条通知里确认取消订单及退款到账。
         if (source.family() == Source.Family.ORDER && COMPLETED_REFUND.matcher(text).find()) {
@@ -144,7 +148,8 @@ final class PaymentParser {
         boolean sent = wechatPay && WechatReceipt.transferNotice(text);
         String issuer = issuer(source, title);
         Entry.Kind kind = sent ? Entry.Kind.TRANSFER : direction(bankNotice, issuer, text);
-        boolean alipayExpense = source == Source.ALIPAY && EXPENSE_NOTICE.matcher(text).find();
+        boolean service = source == Source.ALIPAY && ServiceNotice.paidService(text);
+        boolean alipayExpense = service || source == Source.ALIPAY && EXPENSE_NOTICE.matcher(text).find();
         if (kind == null && alipayExpense) {
             kind = Entry.Kind.EXPENSE;
         }
@@ -156,6 +161,11 @@ final class PaymentParser {
         }
         boolean foreign = Money.foreign(text);
         Long amount = foreign ? null : amount(source, kind, text);
+        if (service && kind == Entry.Kind.EXPENSE) {
+            if (amount == null || Facts.any(text, "赠送", "红包到账", "返现", "奖励", "可获", "成功后")) {
+                return null;
+            }
+        }
         Entry row = new Entry();
         row.setKind(kind);
         row.setCents(amount);
@@ -220,6 +230,9 @@ final class PaymentParser {
         }
         if (wallet) {
             OrderEvidence.rememberPlatformOrder(row, text);
+        }
+        if (service) {
+            ServiceNotice.mark(row, title, notificationId);
         }
         rememberNotice(row, source, notificationId);
         return row;

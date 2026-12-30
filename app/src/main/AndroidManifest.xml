@@ -70,6 +70,7 @@
                 android:value="Shows the user-enabled local ledger listener status and requests reconnection if interrupted."/>
         </service>
         <receiver android:name=".UpdateInstaller" android:exported="false"/>
+        <receiver android:name=".CategoryAction" android:exported="false"/>
         <receiver android:name=".Startup" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

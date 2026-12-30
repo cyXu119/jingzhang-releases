@@ -241,14 +241,15 @@ final class AnalysisExport {
         guide.put("time_basis", "通知和页面时间可能晚于实际消费时间。旧版记录未单独标注时间依据");
         guide.put("net_expense_fen", "只汇总此列。入账消费为正，到账退款为负，其他为 0。勿再扣优惠、分项或关联退款");
         guide.put("kind", "EXPENSE 支出，REFUND 退款，TRANSFER 转账、还款或定投等资金划转，INCOME 收入");
-        guide.put("investment_fen", "已确认的基金定投本金，已从净消费中排除。不要再次扣除或当作可节省的消费");
+        guide.put("investment_fen", "基金定投扣款本金，已从净消费中排除。扣款不代表份额已确认，不作为节省建议");
         guide.put("status", "posted 已入账，review 未入账，awaiting_rate 待换算。后两种不计收支");
         guide.put("awaiting_amount", "review 中缺少金额的普通通知。可能与已有消费重叠，不计消费频次和金额。"
             + "需要人工核对的数量为 review 减去 awaiting_amount");
         guide.put("review_candidate", "可能关联的同文件记录，尚未确认。review_gap_seconds 是两次记录相隔的整秒数。"
             + "review_card_tail_match 仅在双方均有卡尾号时表示尾号是否一致，尾号相同也不能证明是同一笔");
         guide.put("funding", "实付的资金来源。组合支付可能含多个分项，不是多笔消费");
-        guide.put("category_basis", "分类依据。平台推断可能有误，缺失信息保持未知，商户不一定代表具体商品");
+        guide.put("category_basis", "分类依据。商户历史和平台推断可能有误，商户不一定代表具体商品");
+        guide.put("category_confidence", "分类依据的强弱，不代表统计概率。历史推断和平台推断需与明确用途分开分析");
         guide.put("purpose_evidence", "selected 为用户选择、商户规则或账单分类，inferred 为基于交易内容的推断，"
             + "platform_only 仅依据下单平台，insufficient 表示用途依据不足。分类不能证明消费是否必要");
         guide.put("evidence_scope", "multiple 跨类来源，single 单类，manual 仅手动。银行与短信合为一类，"
@@ -378,6 +379,15 @@ final class AnalysisExport {
         boolean purchase = row.getKind() == Entry.Kind.EXPENSE || row.getKind() == Entry.Kind.REFUND;
         if (purchase) {
             describe(item, row);
+            item.put("category_confidence", Categories.confidence(row));
+        } else if (row.investment()) {
+            item.put("category", "投资理财");
+            item.put("subcategory", PurchaseDetails.INVESTMENT);
+            item.put("category_basis", Categories.investmentBasis(row));
+            item.put("category_confidence", Categories.confidence(row));
+            if (descriptions) {
+                item.put("product", value(mask(row.details().product())));
+            }
         }
         if (!row.getRelated().isEmpty()) {
             relation(item, row);

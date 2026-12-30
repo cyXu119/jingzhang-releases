@@ -261,6 +261,13 @@ final class SettingsPage extends Ui {
         rule(capture);
         add(capture, tile(R.drawable.v_bell, "核对提醒", options.reviewAlerts() ? "仅有疑问时" : "已关闭",
             () -> host.open(MainActivity.ALERTS)));
+        rule(capture);
+        String hint = options.privateMode() ? "缺分类时静音提醒，隐藏金额" : "新消费 30 秒后仍缺分类，通知栏显示金额";
+        if (options.categoryAlerts() && !host.ledger().categoryAlerts().available()) {
+            hint = "系统通知未开启，重新开启此项可设置";
+        }
+        add(capture, toggle(R.drawable.v_tags, "通知栏快捷分类", hint, options.categoryAlerts(),
+            host::switchCategoryAlerts));
         LinearLayout book = section("账本管理");
         add(book, tile(R.drawable.v_tags, "分类与商户规则", "", () -> new CategoryDialogs(host).manage()));
         rule(book);
@@ -276,6 +283,7 @@ final class SettingsPage extends Ui {
         rule(data);
         add(data, toggle(R.drawable.v_hide, "阻止截屏", "同时禁止录屏", options.privateMode(), () -> {
             options.privateMode(!options.privateMode());
+            host.ledger().refreshCategoryAlerts();
             host.secure();
             host.render();
         }));
@@ -492,6 +500,7 @@ final class SettingsPage extends Ui {
         }
         control.setOnCheckedChangeListener((view, checked) -> {
             options.setSource(source, checked);
+            host.ledger().refreshCategoryAlerts();
             host.render();
         });
         fill(line, copy);

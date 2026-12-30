@@ -34,6 +34,10 @@ final class Book {
     private final Map<String, String> bySignature = new HashMap<>();
     private final NavigableMap<Long, List<Entry>> byTime = new TreeMap<>();
     /**
+     * 只根据已经提交的手选分类更新商户记忆。
+     */
+    private final CategoryHistory history = new CategoryHistory();
+    /**
      * 仅使用用户明确保存的商户规则，修改备注不会隐式建立规则。
      */
     private CategoryRules rules = new CategoryRules();
@@ -45,6 +49,7 @@ final class Book {
 
     void put(Entry row) {
         Entry previous = rows.put(row.getId(), row);
+        history.replace(previous, row);
         if (previous != null) {
             Funding old = previous.getFunding();
             if (old != null && old.linked()) {
@@ -143,7 +148,11 @@ final class Book {
                 nearby.remove(funding.partId());
             }
         }
-        return hint.supplement(nearby.values(), rules);
+        Entry changed = hint.supplement(nearby.values(), rules);
+        if (changed != null) {
+            inferFromHistory(changed);
+        }
+        return changed;
     }
 
     /**
@@ -160,7 +169,7 @@ final class Book {
         Entry pending = resolvedByOrder(incoming);
         if (pending != null) {
             Entry joined = merge(incoming, pending);
-            rules.apply(joined);
+            classify(joined);
             return Arrays.asList(joined, removed(pending, true));
         }
         boolean total = incoming.getFunding() != null;
@@ -236,7 +245,7 @@ final class Book {
             combined = merge(combined, extra);
             changes.add(removed(extra, true));
         }
-        rules.apply(combined);
+        classify(combined);
         changes.add(0, combined);
         return changes;
     }
@@ -315,9 +324,46 @@ final class Book {
             if (before != null && before.awaitingAmount()) {
                 assignRefund(result);
             }
-            rules.apply(result);
+            classify(result);
         }
         return result;
+    }
+
+    private void classify(Entry row) {
+        Entry original = get(row.getId());
+        if (original != null && Categories.HISTORY.equals(row.details().basis())) {
+            if (!original.getMerchant().equals(row.getMerchant())) {
+                Categories.assign(row, Facts.OTHER, "");
+            }
+        }
+        rules.apply(row);
+        inferFromHistory(row);
+    }
+
+    static boolean canFillCategory(Entry row) {
+        return row != null && row.needsCategory() && !protectedRow(row) && !row.details().hasPersonalDetails();
+    }
+
+    private void inferFromHistory(Entry row) {
+        String path = history.suggest(row, rules);
+        if (!path.isEmpty()) {
+            Categories.assign(row, path, Categories.HISTORY);
+        }
+    }
+
+    /**
+     * 月度整理只在副本上试算，不能在预览前修改历史记录。
+     */
+    Entry suggestCategory(Entry original) {
+        if (!canFillCategory(original)) {
+            return null;
+        }
+        Entry candidate = original.copy();
+        classify(candidate);
+        if (candidate.needsCategory() || Categories.PLATFORM.equals(candidate.details().basis())) {
+            return null;
+        }
+        return candidate;
     }
 
     /**
@@ -342,7 +388,7 @@ final class Book {
                 && !existing.sources().containsAll(incoming.sources());
             boolean known = existing.signatures().containsAll(incoming.signatures()) && !newBill;
             if (replay || known) {
-                return supplementBill(existing, incoming);
+                return supplementReplay(existing, incoming);
             }
             boolean correction = settlement || order;
             if (correction && existing.getEdited()) {
@@ -386,12 +432,14 @@ final class Book {
     }
 
     /**
-     * 旧版已导入的同一账单可补商品和场景，不更改时间、金额或身份。再次导入无变化。
+     * 再次导入原账单可补商品和场景，同一条定投通知展开后可补名称。保留原交易和用户编辑。
      */
-    private static Entry supplementBill(Entry existing, Entry incoming) {
+    private static Entry supplementReplay(Entry existing, Entry incoming) {
         boolean sameKind = existing.getKind() == incoming.getKind();
         boolean bill = incoming.from(Source.Family.BILL) && sameKind;
-        if (!bill || differentAmount(existing, incoming)) {
+        boolean fund = existing.investment() && incoming.investment() && !existing.getEdited();
+        boolean supported = bill || fund;
+        if (!supported || differentAmount(existing, incoming)) {
             return null;
         }
         Entry copy = existing.copy();
@@ -416,6 +464,11 @@ final class Book {
         for (List<Entry> group : byTime.subMap(time - window, true, time + window, true).values()) {
             for (Entry candidate : group) {
                 int score = score(candidate, incoming);
+                if (score == CONFIDENT && ServiceNotice.matches(candidate, incoming)) {
+                    if (included(candidate) || refunded.containsKey(candidate.getId())) {
+                        score = AMBIGUOUS;
+                    }
+                }
                 if (score == NO_MATCH) {
                     continue;
                 }
@@ -436,6 +489,9 @@ final class Book {
             return reminders == 1 ? merge(reminder, incoming) : null;
         }
         if (count == 1 && strength == CONFIDENT) {
+            if (ServiceNotice.matches(match, incoming)) {
+                return ServiceNotice.join(match, incoming);
+            }
             return merge(match, incoming);
         }
         if (incoming.getCents() == null && incoming.getForeign() == null) {
@@ -541,6 +597,14 @@ final class Book {
     }
 
     private static int score(Entry a, Entry b) {
+        if (ServiceNotice.present(a) || ServiceNotice.present(b)) {
+            if (ServiceNotice.matches(a, b)) {
+                return protectedRow(a) || a.details().hasPersonalDetails() ? AMBIGUOUS : CONFIDENT;
+            }
+            if (!b.from(Source.Family.BILL) && !b.from(Source.Family.RECEIPT)) {
+                return NO_MATCH;
+            }
+        }
         if (a.getKind() != b.getKind()) {
             return investmentBill(a, b) ? AMBIGUOUS : NO_MATCH;
         }
@@ -960,7 +1024,7 @@ final class Book {
             Entry combined = merge(original, pending);
             combined.setTime(original.getTime());
             combined.details().setTimeBasis(original.timeBasis());
-            rules.apply(combined);
+            classify(combined);
             combined.setEdited(true);
             changes.add(combined);
             changes.add(removed(pending, true));
