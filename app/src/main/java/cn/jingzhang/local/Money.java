@@ -16,7 +16,7 @@ final class Money {
     private static final int TRANSACTION_AMOUNT = 2;
     private static final int LABELED_AMOUNT = 3;
     private static final int PAID_AMOUNT = 4;
-    private static final String NUMBER = "(?:\\d{1,3}(?:,\\d{3})+|\\d{1,10})(?:\\.\\d{1,2})?";
+    static final String NUMBER = "(?:\\d{1,3}(?:,\\d{3})+|\\d{1,10})(?:\\.\\d{1,2})?";
     private static final Pattern AMOUNT = Pattern.compile(
         "(?<![\\d.])(?:([¥￥]|人民币|CNY|RMB)\\s*)?(" + NUMBER + ")(?![\\d.])(\\s*元)?",
         Pattern.CASE_INSENSITIVE);
@@ -40,7 +40,7 @@ final class Money {
     private static final Pattern RETURNED = Pattern.compile("(?:退款|退回|退还|已退|退货|消费撤销|交易撤销|冲正|实际到账)"
         + "(?:已|成功|完成|到账|入账|金额|通知|为|共计|共|了|[, :]){0,8}$");
     private static final Pattern RETURNED_AFTER = Pattern.compile("\\s*(?:已退款|(?:已|已成功)?(?:按原路|原路)?"
-        + "(?:退回|退还|退款成功|退款到账|退至))");
+        + "(?:退回|退还|退款成功|退款已?到账|退款已完成|退至))");
     private static final Pattern PURCHASE = Pattern.compile("(?:实付|原单|原订单|支付|消费|扣款|原交易|付款|商品|订单)"
         + "(?:成功|总额|金额|为|共计|共|[: ]){0,6}$");
     private static final Pattern LABELED = Pattern.compile("(?:到账金额|退款金额|交易金额|消费金额|支付金额|还款金额|"

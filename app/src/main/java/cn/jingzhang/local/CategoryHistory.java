@@ -53,8 +53,8 @@ final class CategoryHistory {
     }
 
     private static String shop(Entry row) {
-        String key = Categories.merchantKey(row.getMerchant());
-        return key.equals(Categories.merchantKey(row.getPlatform())) ? "" : key;
+        String key = Categories.learningKey(row.getMerchant());
+        return key.equals(Categories.learningKey(row.getPlatform())) ? "" : key;
     }
 
     /**
@@ -68,7 +68,7 @@ final class CategoryHistory {
             return "";
         }
         String key = shop(row);
-        if (key.isEmpty() || rules.merchants().containsKey(key)) {
+        if (key.isEmpty() || rules.merchants().keySet().stream().anyMatch(k -> key.equals(Categories.learningKey(k)))) {
             return "";
         }
         Set<LocalDate> days = new HashSet<>();

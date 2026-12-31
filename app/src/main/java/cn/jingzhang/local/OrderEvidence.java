@@ -195,6 +195,17 @@ final class OrderEvidence {
         return number.isEmpty() ? "" : PLATFORM_KEY + Facts.stamp(platform + "|" + number);
     }
 
+    /**
+     * 两个同平台订单号不同，即使支付时刻和金额相同也不能当成同一笔。
+     */
+    static boolean conflictingNumbers(Entry first, Entry second) {
+        if (!platformNumbered(first) || !platformNumbered(second)) {
+            return false;
+        }
+        return second.signatures().stream().noneMatch(key -> key.startsWith(PLATFORM_KEY)
+            && first.signatures().contains(key));
+    }
+
     static boolean platformNumbered(Entry row) {
         return row.signatures().stream().anyMatch(key -> key.startsWith(PLATFORM_KEY));
     }

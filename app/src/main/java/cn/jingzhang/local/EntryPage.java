@@ -5,7 +5,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.StringJoiner;
 import java.util.Locale;
 import java.util.Map;
 
@@ -53,30 +56,35 @@ final class EntryPage extends Ui {
     }
 
     /**
-     * 明细展示银行实际合扣金额。若是三笔独立消费，可以从任意一笔明细恢复。
+     * 任一明细都能查看整笔合付及分项金额，分开时一并校验所有明细。
      */
     private void debit(LinearLayout page, Entry entry) {
         if (entry.getDebitId().isEmpty()) {
             return;
         }
+        List<Entry> items = new ArrayList<>();
+        StringJoiner amounts = new StringJoiner(" + ");
         for (Entry other : host.ledger().entries()) {
-            if (entry.getId().equals(other.getId()) || !entry.getDebitId().equals(other.getDebitId())) {
-                continue;
+            if (entry.getDebitId().equals(other.getDebitId())) {
+                items.add(other);
+                amounts.add(yuan(other.getCents()));
             }
-            String total = yuan(entry.getCents() + other.getCents());
-            String details = yuan(entry.getCents()) + " + " + yuan(other.getCents());
-            gap(page, 12);
-            LinearLayout box = card();
-            add(box, option(R.drawable.v_layers, "银行合并扣款 " + total, details + "，总额未重复计入",
-                () -> showPrivate(new Sheet.Builder(host)
-                    .setTitle("将银行扣款单独入账？")
-                    .setMessage("仅当这是三笔独立消费时分开。支出将增加 " + total + "，两笔支付宝明细保留。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("分开记账", (dialog, which) ->
-                        host.ledger().separateDebit(entry, other, host::message)))));
-            add(page, box);
+        }
+        if (items.size() < CombinedDebit.MIN_ITEMS) {
             return;
         }
+        String total = yuan(items.stream().mapToLong(Entry::getCents).sum());
+        String count = items.size() + " 笔明细";
+        String hint = items.size() == CombinedDebit.MIN_ITEMS ? amounts.toString() : count;
+        gap(page, 12);
+        LinearLayout box = card();
+        add(box, option(R.drawable.v_layers, "银行合并扣款 " + total, hint + "，总额未重复计入",
+            () -> showPrivate(new Sheet.Builder(host)
+                .setTitle("将银行扣款单独入账？")
+                .setMessage(amounts + "\n\n仅当银行另扣了一笔时分开。保留 " + count + "，支出将增加 " + total + "。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("分开记账", (dialog, which) -> host.ledger().separateDebit(items, host::message)))));
+        add(page, box);
     }
 
     private void hero(LinearLayout page, Entry entry) {

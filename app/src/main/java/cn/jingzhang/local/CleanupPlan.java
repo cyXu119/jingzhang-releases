@@ -25,7 +25,7 @@ final class CleanupPlan {
 
     enum Action {
         /**
-         * 一笔银行扣款与两条支付宝交易重复计入了支出。
+         * 一笔银行扣款与多条支付宝交易重复计入了支出。
          */
         COMBINED_DEBIT,
         /**
@@ -56,7 +56,7 @@ final class CleanupPlan {
          */
         final Action action;
         /**
-         * 合并扣款组第一条是总额，其后为保留的两笔明细。定投组各自保留。
+         * 合并扣款组第一条是总额，其后为保留的全部明细。定投组各自保留。
          */
         final List<Entry> rows;
         /**

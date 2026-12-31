@@ -8,12 +8,16 @@ import java.util.regex.Pattern;
  */
 final class PaymentParser {
     static final String MISSING_AMOUNT = "未能确定实付金额";
+    static final String WAITING_REVERSAL = "等待核对已撤销的原付款";
     static final String MISSING_REFUND = "未能确定本次退款金额";
     static final String SETTLEMENT_KEY = "settlement:";
     static final String NOTICE_KEY = "notice:";
     private static final String INCOMPLETE_NOTICE = NOTICE_KEY + "open:";
+    private static final String PARENT_PAYMENT = NOTICE_KEY + "refund-parent:";
+    private static final String POSSIBLE_PARENT = NOTICE_KEY + "original-number:";
     private static final String COMPLETE_NOTICE = NOTICE_KEY + "paid:";
     private static final int MAX_NOTICE_LENGTH = 1200;
+    private static final String REVERSED = "撤销";
     private static final String BANK_TITLE = "招商银行|招商银行信用卡|招商银行信用卡中心|招行信用卡|交通银行|"
         + "交通银行信用卡|交通银行信用卡买单吧|交通银行微银行|广发银行|广发信用卡|广发银行信用卡";
     private static final Pattern SMS_SENDER = Pattern.compile("^(?:" + BANK_TITLE + ")$");
@@ -22,7 +26,7 @@ final class PaymentParser {
         + "余额不足|还款失败|预授权(?!完成)|冻结|解冻|取消支付|取消订单|已取消|支付取消|拒绝交易|"
         + "交易未成功|未支付|未付款|支付未完成|未扣款|未扣费|尚未支付|未消费|消费失败|消费未成功|交易被拒|"
         + "待支付|待付款|待还款|预约还款|还款日|最低还款|还款提醒|还款计划|还款中|"
-        + "退款申请|申请退款|退款处理中|退款中|预计.{0,10}退|退款失败|发起退款|退款审核|"
+        + "退款申请|申请退款|退款处理中|退款中|冲正失败|冲正处理中|申请冲正|冲正申请|预计.{0,10}退|退款失败|发起退款|退款审核|"
         + "账单日|账单已出|已出账|本期账单|需还款|即将扣|将于|预计扣|预计支付|支付中|待扣款|"
         + "点击支付|确认支付|去付款|去支付|付款码(?!支付成功|付款成功|扣款成功)|请付款|请支付|领取|优惠券到账|"
         + "预计实付|预估实付|到手价|券后价|券后实付|预计可省|支付立减|首单立减|下单立减|仅需支付|"
@@ -30,7 +34,8 @@ final class PaymentParser {
         + "有机会|满\\d+(?:\\.\\d+)?元?减|抽奖|最高可|消费达标|笔笔返|开通提醒|快递|已送达|"
         + "正在配送|已发货|骑手已|取餐码|交易查询|本月累计|交易汇总|开通自动续费|免密支付已开通");
     private static final Pattern SPEND = Pattern.compile("支付成功|付款成功|交易成功|扣款成功|扣费成功|预授权完成|"
-        + "消费成功|完成支付|支付完成|成功支付|已扣款|已付款|已支付|已扣费|实际支付|实付|"
+        + "消费成功|完成支付|支付完成|付款完成|成功支付|成功付款|已扣款|已付款|已支付|已扣费|实际支付|实付|"
+        + "缴纳成功|缴费成功|充值成功|续费成功|"
         + "已支出|自动扣款成功|向.{1,36}付款|你有一笔.{0,20}支出|支付凭证|付款凭证|"
         + "已从.{1,24}扣除|扣款金额|扣费金额|付款金额|支出金额|消费金额|"
         + "(?:消费|扣款|扣费|支付|支出|付款|代扣|刷卡|交易金额)\\s*(?:了|人民币|金额|CNY|为|共|:|¥|\\s)*"
@@ -46,14 +51,14 @@ final class PaymentParser {
     private static final Pattern ONLINE_SPLIT = Pattern.compile("(网上|网络|线上|境外)交\\s+易");
     private static final Pattern PROMOTION = Pattern.compile("(?:付款|支付)成功后|预计付款|下单实付|下次支付|"
         + "完成支付后|仅限首单|满额立减|优惠后仅需");
-    private static final Pattern REFUND = Pattern.compile("退款成功|退款到账|到账退款|退款已到账|退款入账|退回成功|"
+    private static final Pattern REFUND = Pattern.compile("退款成功|退款到账|到账退款|退款已到账|退款入账|退回成功|退款已完成|"
         + "退款通知|已退款|已退回|退货入账|退货人民币|已退还|消费撤销|交易撤销|冲正成功|原路退回|"
         + "已原路退还|本次退款|实际退款|实退金额|"
         + "(?:退款|已退|退回)(?:金额|人民币|到账|:|\\s|¥)*\\d[\\d,.]*(?:元|\\.\\d{1,2})");
     private static final Pattern CANCELED_ORDER = Pattern.compile("订单已取消|已取消订单|取消订单");
     private static final Pattern COMPLETED_REFUND = Pattern.compile("退款成功|退款已?到账|退款入账|已原路退回|已退款至");
     private static final Pattern PENDING_REFUND = Pattern.compile("预计.{0,20}到账|等待到账|待到账|尚未到账|未到账|"
-        + "待退款|待退回|退回中|退回失败|退还失败|退款(?:已)?(?:发起|受理|提交|处理中|关闭|被拒)|"
+        + "退款申请完成|退款已完成审核|待退款|待退回|退回中|退回失败|退还失败|退款(?:已)?(?:发起|受理|提交|处理中|关闭|被拒)|"
         + "正在处理中|等待.{0,8}处理|待银行处理|退款.{0,15}处理中|"
         + "(?:将|等待|正在).{0,15}(?:退回|退款|退还|到账)");
     private static final Pattern REPAY = Pattern.compile("还款成功|已还款|还款入账|还款到账|还款扣款|已为您还款|"
@@ -64,22 +69,29 @@ final class PaymentParser {
         + "工资到账|工资入账|代发工资|收入人民币|收入金额|收款人民币|收到付款|商家收款");
     private static final Pattern OFFICIAL = Pattern.compile("^(?:\\[\\d+条])?\\s*(?:微信支付|微信支付凭证|"
         + "微信收款助手|微信支付商家助手|" + BANK_TITLE + ")(?:\\s*[:：].*|\\s*\\(\\d+\\))?$");
-    private static final Pattern MERCHANT = Pattern.compile("(?:商户名称|交易商户|交易对象|收款方|对方名称|"
+    private static final Pattern MERCHANT = Pattern.compile("(?:商户名称|商户全称|交易商户|交易对象|收款方|对方名称|"
         + "商家名称|商户|商家|门店|商店|交易对方|消费地点)\\s*[:：为]?\\s*"
         + "([^，,。;；|【】<>\\n]{1,50}?)"
         + "(?=\\s*(?:[，,。;；|【】<>]|支付方式|付款方式|交易金额|金额|实付|扣款|交易时间|"
-        + "支付成功|消费人民币|支付人民币|余额|点击|可用|详情|订单|商品说明|商品名称|商品:|¥|\\d+\\.\\d+元)|$)");
+        + "支付成功|消费人民币|支付人民币|余额|点击|可用|详情|订单|商品说明|商品名称|商品详情|商品信息|商品:|¥|\\d+\\.\\d+元)|$)");
     private static final Pattern AT = Pattern.compile("(?:向|在|于)\\s*([^,，。:;；\\d¥]{2,23}?)"
         + "\\s*(?:消费|付款|支付|完成交易|刷卡)");
-    private static final Pattern ORDER = Pattern.compile("(?:支付单号|交易单号|交易订单号|转账单号|支付宝交易号|"
-        + "微信支付单号)\\s*[:：#]?\\s*([A-Za-z0-9_-]{9,72})");
+    private static final String IDENTIFIER = "\\s*[:#]?\\s*([A-Za-z0-9_-]{9,72})(?![A-Za-z0-9_-])";
+    private static final Pattern REVERSAL = Pattern.compile("^(?:微信支付|支付宝|交易提醒|交易撤销通知)?\\s*"
+        + "(?:支付|付款|交易|消费)(?:已撤销|撤销成功)[, 。:]+原(?:付款|支付|交易)金额[ :]*"
+        + "(?:人民币|¥)?(\\d{1,8}\\.\\d{2})元?[, 。]+(?:原)?(?:交易单号|支付单号)" + IDENTIFIER + "[。! ]*$");
+    private static final Pattern REFUND_ID = Pattern.compile("(?:退款单号|退款流水号|退款交易号|退款订单号)" + IDENTIFIER);
+    private static final Pattern PARENT = Pattern.compile("原(?:支付|订单|交易|支付宝交易|微信支付)(?:单号|号)"
+        + IDENTIFIER);
+    private static final Pattern ORDER = Pattern.compile("(?<!原)(?:支付单号|交易单号|交易订单号|转账单号|支付宝交易号|"
+        + "微信支付单号)" + IDENTIFIER);
     private static final Pattern SENSITIVE = Pattern.compile("https?://|\\d{7,}|密码|验证码|安全码|开卡|请点击|点此|"
         + "^(?:刷卡|支付|消费|扣款)(?:人民币|[A-Za-z]{3}|美元|¥|\\d)");
     private static final Pattern BANK_NUMBER = Pattern.compile("^(?:\\+?86)?(?:95555|1065\\d{0,4}95555|"
         + "1065\\d{0,4}95559|95559|95508|4008009888|4008205555|95555\\d{1,6})$");
     private static final Pattern FUND_PAYMENT = Pattern.compile("余额宝\\s*\\(\\s*转出资金付款\\s*\\)");
     private static final Pattern ALIPAY_PAID = Pattern.compile(
-        "(支付成功|付款成功|成功支付|成功付款|已支付|已付款|实付金额|实付|实际支付|实际付款|"
+        "(支付成功|付款成功|成功支付|成功付款|已支付|已付款|已扣款|已扣费|实付金额|实付|实际支付|实际付款|"
             + "付款金额|支付金额|支出金额|有一笔|付款|支付|支出)[, :]*(人民币|¥)?\\s*"
             + "((?:\\d{1,3}(?:,\\d{3})+|\\d{1,8})(?:\\.\\d{1,2})?)(?![\\d.])\\s*(元?)");
     private static final Pattern EXPENSE_NOTICE = Pattern.compile("您有一笔.{1,20}支出");
@@ -117,14 +129,21 @@ final class PaymentParser {
         if (text.length() > MAX_NOTICE_LENGTH || deliveryUpdate(source, text)) {
             return null;
         }
-        if (source == Source.ALIPAY && PROMOTION.matcher(text).find()) {
-            return null;
-        }
         if (source == Source.ALIPAY) {
             text = alipayText(text);
             if (ServiceNotice.fundMessage(text)) {
                 String debit = ServiceNotice.removeConfirmation(text);
                 return REJECT.matcher(debit).find() ? null : ServiceNotice.fund(debit, time, notificationId);
+            }
+        }
+        boolean bankNotice = isBankNotice(source, title);
+        if (!bankNotice && source.family() == Source.Family.WALLET) {
+            if (text.contains(REVERSED) && !COMPLETED_REFUND.matcher(text).find()) {
+                return reversal(source, text, time, notificationId);
+            }
+            text = WalletNotice.current(text, source);
+            if (text.isEmpty() || PROMOTION.matcher(text).find()) {
+                return null;
             }
         }
         // 外卖和购物平台会在同一条通知里确认取消订单及退款到账。
@@ -137,7 +156,6 @@ final class PaymentParser {
         if (source == Source.WECHAT && WechatGift.isPaymentNotice(title, text)) {
             return WechatGift.notice(text, time, notificationId);
         }
-        boolean bankNotice = isBankNotice(source, title);
         if (bankNotice && NOT_CHARGED.matcher(text).find()) {
             return null;
         }
@@ -156,7 +174,16 @@ final class PaymentParser {
         if (kind == null) {
             return null;
         }
+        // 受理消息经常附带原付款金额，必须在按支出取金额前拦截。
+        boolean refundNotice = kind == Entry.Kind.EXPENSE && Facts.any(text, "退回", "退款", "退还");
+        if (refundNotice && PENDING_REFUND.matcher(text).find()) {
+            return null;
+        }
         if (kind == Entry.Kind.REFUND && pendingRefund(text)) {
+            return null;
+        }
+        boolean walletExpense = kind == Entry.Kind.EXPENSE && source.family() == Source.Family.WALLET;
+        if (walletExpense && WalletNotice.zeroPayment(text)) {
             return null;
         }
         boolean foreign = Money.foreign(text);
@@ -215,18 +242,24 @@ final class PaymentParser {
         if (Facts.any(text, "需确认", "待确认", "交易处理中", "请核实是否本人", "疑似")) {
             row.setReview("交易状态未确定");
         }
+        boolean domestic = wallet && kind == Entry.Kind.EXPENSE && amount != null && !foreign;
+        boolean singlePayment = domestic && row.getFunding() == null;
+        if (singlePayment && WalletNotice.conflictingAmounts(text, amount)) {
+            row.setCents(null);
+            row.setReview(MISSING_AMOUNT);
+        }
         boolean bankMessage = source == Source.MESSAGE && kind != Entry.Kind.TRANSFER;
         if (bankMessage && row.getAccount().isEmpty()) {
             row.setReview("请核对银行短信来源");
         }
         row.signatures().add("event:" + Facts.stamp(source + "|" + notificationId + "|" + time + "|" + text));
-        Matcher reference = ORDER.matcher(text);
-        if (reference.find()) {
-            row.signatures().add(referenceKey(row, reference.group(1)));
-        } else if (source.family() == Source.Family.ORDER) {
-            OrderEvidence.rememberNumber(row, source, text);
-        } else if (source.family() == Source.Family.BANK && row.getForeign() != null) {
-            rememberSettlement(row, source, notificationId);
+        boolean identified = rememberReference(row, text);
+        if (!identified) {
+            if (source.family() == Source.Family.ORDER) {
+                OrderEvidence.rememberNumber(row, source, text);
+            } else if (source.family() == Source.Family.BANK && row.getForeign() != null) {
+                rememberSettlement(row, source, notificationId);
+            }
         }
         if (wallet) {
             OrderEvidence.rememberPlatformOrder(row, text);
@@ -247,7 +280,7 @@ final class PaymentParser {
         if (source == Source.MESSAGE || noKey) {
             return;
         }
-        boolean special = row.getForeign() != null || row.getFunding() != null;
+        boolean special = row.getForeign() != null;
         if (row.getTime() <= 0 || special) {
             return;
         }
@@ -282,6 +315,18 @@ final class PaymentParser {
             }
         }
         return false;
+    }
+
+    /**
+     * 通知换标点或补字段时保留原付款。时间、来源和系统通知键都包含在身份摘要中。
+     */
+    static boolean samePostedNotice(Entry saved, Entry incoming) {
+        boolean posted = saved.posted() && incoming.posted();
+        if (!posted || saved.getKind() != incoming.getKind()) {
+            return false;
+        }
+        return incoming.signatures().stream().anyMatch(key -> key.startsWith(COMPLETE_NOTICE)
+            && saved.signatures().contains(key));
     }
 
     /**
@@ -382,8 +427,107 @@ final class PaymentParser {
         return !sent && !REPAY.matcher(text).find();
     }
 
+    /**
+     * 退款单号用于防重，原交易号只用于查找付款。原单摘要不进入防重索引。
+     */
+    private static boolean rememberReference(Entry row, String text) {
+        if (row.getKind() == Entry.Kind.REFUND) {
+            String parent = uniqueId(PARENT.matcher(text));
+            if (!parent.isEmpty()) {
+                row.signatures().add(PARENT_PAYMENT + referenceKey(row.getChannel(), Entry.Kind.EXPENSE, parent));
+            }
+            String refund = uniqueId(REFUND_ID.matcher(text));
+            if (!refund.isEmpty()) {
+                row.signatures().add(referenceKey(row, refund));
+                return true;
+            }
+            text = PARENT.matcher(text).replaceAll("");
+        }
+        String number = uniqueId(ORDER.matcher(text));
+        if (number.isEmpty()) {
+            return false;
+        }
+        row.signatures().add(referenceKey(row, number));
+        if (row.getKind() == Entry.Kind.REFUND && row.from(Source.Family.WALLET)) {
+            // 部分钱包在全额退款时重复展示支付单号。只有实际找到同渠道同号付款才采信。
+            String origin = referenceKey(row.getChannel(), Entry.Kind.EXPENSE, number);
+            row.signatures().add(POSSIBLE_PARENT + origin);
+        }
+        return true;
+    }
+
+    /**
+     * 只有明确成功、原金额和原单号齐全的支付撤销才进入核对。
+     * 沿用退款的防重和原单关联，不把撤销申请或历史原付款记为一笔新消费。
+     */
+    private static Entry reversal(Source source, String text, long time, String notificationId) {
+        Matcher result = REVERSAL.matcher(text);
+        boolean supported = source == Source.WECHAT || source == Source.ALIPAY;
+        if (!supported || !result.matches()) {
+            return null;
+        }
+        Long cents = Money.parse(result.group(1));
+        String reference = result.group(2);
+        if (cents == null || reference.chars().allMatch(c -> c == reference.charAt(0))) {
+            return null;
+        }
+        Entry row = new Entry();
+        row.setKind(Entry.Kind.REFUND);
+        row.setChannel(source.label());
+        row.setCents(cents);
+        row.setTime(time);
+        row.sources().add(source);
+        row.setReview(WAITING_REVERSAL);
+        row.signatures().add("event:" + Facts.stamp(source + "|" + notificationId + "|" + time + "|" + text));
+        row.signatures().add(PARENT_PAYMENT + referenceKey(row.getChannel(), Entry.Kind.EXPENSE, reference));
+        row.signatures().add(referenceKey(row, reference));
+        return row;
+    }
+
+    private static String uniqueId(Matcher matcher) {
+        if (!matcher.find()) {
+            return "";
+        }
+        String number = matcher.group(1);
+        if (number.chars().allMatch(c -> c == number.charAt(0))) {
+            return "";
+        }
+        while (matcher.find()) {
+            if (!matcher.group(1).equals(number)) {
+                return "";
+            }
+        }
+        return number;
+    }
+
+    static String parentPayment(Entry row) {
+        for (String key : row.signatures()) {
+            if (key.startsWith(PARENT_PAYMENT)) {
+                return key.substring(PARENT_PAYMENT.length());
+            }
+        }
+        return "";
+    }
+
+    static String possiblePayment(Entry row) {
+        String parent = parentPayment(row);
+        if (!parent.isEmpty()) {
+            return parent;
+        }
+        for (String key : row.signatures()) {
+            if (key.startsWith(POSSIBLE_PARENT)) {
+                return key.substring(POSSIBLE_PARENT.length());
+            }
+        }
+        return "";
+    }
+
     static String referenceKey(Entry entry, String reference) {
-        return "ref:" + Facts.stamp(entry.getChannel() + "/" + entry.getKind().name() + "/" + reference);
+        return referenceKey(entry.getChannel(), entry.getKind(), reference);
+    }
+
+    private static String referenceKey(String channel, Entry.Kind kind, String reference) {
+        return "ref:" + Facts.stamp(channel + "/" + kind.name() + "/" + reference);
     }
 
     private static boolean isBankNotice(Source source, String title) {

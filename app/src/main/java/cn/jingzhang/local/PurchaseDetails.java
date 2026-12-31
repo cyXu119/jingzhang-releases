@@ -3,6 +3,7 @@ package cn.jingzhang.local;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -27,7 +28,13 @@ final class PurchaseDetails {
         + "(\\d{1,10}(?:\\.\\d{1,2})?)(?![.\\d]|,\\d)";
     private static final Pattern GROSS = Pattern.compile("(?:原价|订单原价|订单金额|商品总价)" + PRICE);
     private static final Pattern SAVED = Pattern.compile("(?:优惠金额|已优惠|已省|立减|优惠)" + PRICE);
-    private static final Pattern GOODS = Pattern.compile("(?:商品说明|商品名称|商品详情|订单内容|消费项目|商品)"
+    private static final int MIN_PRODUCT_LENGTH = 2;
+    private static final String PRODUCT_LABEL = "(?:商品说明|商品名称|商品详情|商品信息|商品或服务|订单内容|消费项目|商品)";
+    private static final Pattern RECEIPT_PRODUCT = Pattern.compile("^" + PRODUCT_LABEL + "(?:\\s*[: ]\\s*(.*))?$");
+    private static final Pattern NON_PRODUCT = Pattern.compile("联系方式|电话|地址|小区|楼栋|单元|姓名|用户|备注|"
+        + "收款|付款|支付|银行|钱包|余额|优惠|立减|交易|订单|到账|商户|门店|商家|完成|返回|广告|奖励|领券|红包|"
+        + "点击|查看|推荐|时间|消息|发票|\\d(?:[ -]?\\d){4}|[¥￥$@:<>]|\\d+\\.\\d+元");
+    private static final Pattern GOODS = Pattern.compile(PRODUCT_LABEL
         + "\\s*[:：]\\s*([^，,。;；|【】<>\\n]{1,100}?)"
         + "(?=\\s*(?:[，,。;；|【】<>]|支付方式|付款方式|交易金额|订单号|金额|实付|交易时间|收款方|商家|商户|¥)|$)");
     private static final Pattern ORDER_LABEL = Pattern.compile("(?:美团外卖|美团|饿了么|京东|拼多多|淘宝闪购|淘宝|天猫|外卖)"
@@ -246,12 +253,60 @@ final class PurchaseDetails {
     }
 
     /**
+     * 在已校验的单笔交易区取明确标注的商品。键值可在同一控件或相邻两行，
+     * 多个不同商品、地址、付款方式、营销等字段不作为用途，也不保留页面原文。
+     */
+    void readReceipt(List<String> lines, Source source) {
+        String product = "";
+        for (int index = 0; index < lines.size(); index++) {
+            Matcher label = RECEIPT_PRODUCT.matcher(lines.get(index));
+            if (!label.matches()) {
+                continue;
+            }
+            String value = Objects.toString(label.group(1), "").trim();
+            if (value.isEmpty() && index + 1 < lines.size()) {
+                value = lines.get(index + 1).trim();
+            }
+            boolean conflict = !product.isEmpty() && !value.equals(product);
+            if (!safeProduct(value) || conflict) {
+                return;
+            }
+            product = value;
+        }
+        if (!product.isEmpty()) {
+            setProduct(product, source.label());
+        }
+    }
+
+    static boolean productLine(List<String> lines, int index) {
+        if (RECEIPT_PRODUCT.matcher(lines.get(index)).matches()) {
+            return true;
+        }
+        if (index == 0) {
+            return false;
+        }
+        Matcher label = RECEIPT_PRODUCT.matcher(lines.get(index - 1));
+        return label.matches() && Objects.toString(label.group(1), "").isEmpty();
+    }
+
+    private static boolean safeProduct(String value) {
+        if (value.length() < MIN_PRODUCT_LENGTH || value.length() > Facts.FIELD_LIMIT) {
+            return false;
+        }
+        return !NON_PRODUCT.matcher(value).find() && !PRIVATE.matcher(value).find()
+            && !RECEIPT_PRODUCT.matcher(value).matches();
+    }
+
+    /**
      * 只从明确标注的商品字段中取值，不把通知正文当商品。
      */
     void readNotice(String text, Source source, Entry row) {
         Matcher goods = GOODS.matcher(text);
         if (goods.find()) {
-            setProduct(goods.group(1), source.label());
+            String value = goods.group(1).trim();
+            if (!goods.find() && !NON_PRODUCT.matcher(value).find()) {
+                setProduct(value, source.label());
+            }
         }
         readScene(text);
         if (row.getKind() == Entry.Kind.EXPENSE && row.getCents() != null) {
@@ -349,14 +404,18 @@ final class PurchaseDetails {
     }
 
     private boolean betterProduct(Entry row, Entry incoming) {
-        if (row.getEdited() || !row.from(Source.Family.ORDER)) {
+        if (row.getEdited()) {
             return false;
         }
         PurchaseDetails extra = incoming.details();
         if (extra.genericProduct() || extra.product().equals(product())) {
             return false;
         }
-        return genericProduct() || incoming.from(Source.Family.ORDER);
+        boolean detailed = incoming.from(Source.Family.RECEIPT) || incoming.from(Source.Family.BILL);
+        if (detailed && genericProduct()) {
+            return true;
+        }
+        return row.from(Source.Family.ORDER) && (genericProduct() || incoming.from(Source.Family.ORDER));
     }
 
     /**

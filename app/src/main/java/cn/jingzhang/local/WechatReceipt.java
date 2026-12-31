@@ -266,6 +266,7 @@ final class WechatReceipt {
             return null;
         }
         Entry row = create(kind, value.cents, time == null ? now : time);
+        Source source = source(page, compact);
         row.setAccount(account(lines, compact));
         if (transfer) {
             row.setMerchant(sent ? SENT_TRANSFER : TRANSFER_NAME);
@@ -274,9 +275,16 @@ final class WechatReceipt {
         } else {
             row.setMerchant(shop(lines));
             row.setPlatform(Facts.platform(row.getMerchant()));
-            row.setCategory(Facts.category(row.getMerchant() + " " + row.getPlatform()));
+            if (!row.getMerchant().isEmpty()) {
+                row.details().setMerchantSource(source.label());
+            }
+            if (kind == Entry.Kind.EXPENSE || kind == Entry.Kind.REFUND) {
+                row.details().readReceipt(lines, source);
+                Categories.infer(row, "", "");
+            } else {
+                row.setCategory(Facts.category(row.getMerchant() + " " + row.getPlatform()));
+            }
         }
-        Source source = source(page, compact);
         markSource(row, source, token);
         Matcher order = ORDER.matcher(all);
         if (order.find()) {

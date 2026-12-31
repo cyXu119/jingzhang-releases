@@ -29,7 +29,7 @@ final class AlipayReceipt {
         + NUMBER + "(?:\\.\\d{1,2})?元?)$");
     private static final Pattern OFFER = Pattern.compile("^(?:碰一[下碰](?:支付)?|支付|商家|平台|支付宝|红包)?"
         + "(?:立减|优惠金额|优惠|抵扣|减免|已省)\\s*:?\\s*(.*)$");
-    private static final Pattern SHOP = Pattern.compile("^(?:商户名称|商家名称|收款方|商户|商家|门店)\\s*:?\\s*(.*)$");
+    private static final Pattern SHOP = Pattern.compile("^(?:商户名称|商户全称|商家名称|收款方|商户|商家|门店)\\s*:?\\s*(.*)$");
     private static final Pattern PRIVATE = Pattern.compile("https?://|\\d{5,}|[¥$@]|余额|单号|密码|电话|转出|尾号|银行卡|"
         + "信用卡|储蓄卡|付款|立减|优惠|金额|原价|总价|实付|能量|葵花籽|领取|红包|券后|下一单|首页|参与|积分|倒计时");
     private static final Pattern STORE = Pattern.compile("店|超市|便利|商行|商场|餐厅|饭馆|小吃|茶饮|咖啡|商贸|公司|药房|市场|加油站");
@@ -82,6 +82,7 @@ final class AlipayReceipt {
             row.details().setMerchantSource(Source.ALIPAY_PAGE.label());
         }
         row.details().prices(row, purchase.original, purchase.discount);
+        row.details().readReceipt(receipt, Source.ALIPAY_PAGE);
         row.details().readScene(String.join(" ", receipt));
         Categories.infer(row, "", "");
         row.sources().add(Source.ALIPAY_PAGE);
@@ -306,7 +307,7 @@ final class AlipayReceipt {
             }
             if (SHOP.matcher(item).matches()) {
                 store(field(lines, i, SHOP));
-            } else if (STORE.matcher(item).find()) {
+            } else if (!PurchaseDetails.productLine(lines, i) && STORE.matcher(item).find()) {
                 store(item);
             }
             return true;

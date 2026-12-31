@@ -23,10 +23,12 @@ final class DeliveryHint {
         + "口令|验证码|取件码|取餐码|隐私号|收货地址|配送地址|预估实付|预计实付|领[取券]|红包|抢购|优惠券|"
         + "满减|再来一单|到手价|点击|奖励|电话|联系|请支付|待扣款|[0-9]+笔订单");
     private static final Pattern SHOP = Pattern.compile("(?:(?:商家|商户|店铺|门店|店名)(?:名称)?\\s*:\\s*|"
-        + RIDER + "已到店[ :·]+)([\\p{L}0-9()·& -]{2,46}?)"
+        + RIDER + "已到店[ :·]+|(?:商家|订单)已接单[ :·]+)([\\p{L}0-9()·& -]{2,46}?)"
         + "(?=\\s*(?:[,。;|!]|订单号|订单编号|实付|实际支付|支付方式|付款方式|$))");
     private static final Pattern PRIVATE = Pattern.compile("\\d(?:[- ]?\\d){3,}|尾号|收货|地址|小区\\d|楼栋|单元|"
         + "骑手|骑士|配送|已到店|正在|取餐|送达|取货|接单|预计|实付|请您|您[好的]|订单|提醒|付款|支付");
+    private static final Pattern STORE_LINE = Pattern.compile("[\\p{L}0-9·& -]{1,30}"
+        + "(?:店|馆|坊|铺|茶|咖啡|牛肉粉|药房|超市)(?:[（(].{1,10}[）)])?");
     private static final Pattern PRICE = Pattern.compile("(?:实付(?:金额)?|实际支付)\\s*[:为]?\\s*(人民币|¥)?\\s*"
         + "(\\d{1,8}(?:\\.\\d{1,2})?)\\s*(元?)(?=$|[ ,。;!|])");
     private static final Pattern ANOTHER_PRICE = Pattern.compile("¥\\s*\\d|\\d\\s*元|实付|实际支付");
@@ -85,6 +87,11 @@ final class DeliveryHint {
 
     static boolean isProgress(String text) {
         return PROGRESS.matcher(text).find();
+    }
+
+    static boolean plainStoreLine(String text) {
+        return !PRIVATE.matcher(text).find() && !EXCLUDED.matcher(text).find()
+            && STORE_LINE.matcher(text).matches();
     }
 
     static boolean describesOrder(String text) {
@@ -149,6 +156,12 @@ final class DeliveryHint {
         return time + EARLY;
     }
 
+    boolean identifies(Entry row) {
+        return !order.isEmpty() && row.signatures().contains(order)
+            || !platformOrder.isEmpty() && row.signatures().contains(platformOrder)
+            || !notice.isEmpty() && row.signatures().contains(notice);
+    }
+
     /**
      * 先找明确的同一订单或同一通知，弱一档的匹配必须同时有实付额和平台或支付渠道。
      */
@@ -204,8 +217,7 @@ final class DeliveryHint {
         boolean byId = false;
         boolean multiple = false;
         for (Entry row : nearby) {
-            boolean number = row.signatures().contains(order) || row.signatures().contains(platformOrder);
-            boolean exact = number || row.signatures().contains(notice);
+            boolean exact = identifies(row);
             if (byId && !exact) {
                 continue;
             }

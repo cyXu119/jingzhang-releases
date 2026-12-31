@@ -15,6 +15,7 @@ final class Funding {
     static final String OTHER = "支付宝其他资金";
     static final long WINDOW_MS = 60_000L;
     private static final long CARD_WINDOW_MS = 15_000L;
+    private static final long REMINDER_WINDOW_MS = 5_000L;
     private static final String MONEY = "(?:人民币|¥)?\\s*(\\d{1,3}(?:,\\d{3})+|\\d{1,8})(\\.\\d{1,2})?\\s*元?(?![\\d.])";
     private static final String LINK = "\\s*(?:支付|付款|支出|扣款|扣除|使用|付)?\\s*[:(]?\\s*";
     private static final Pattern PAID = Pattern.compile("(?:实际支付|实际付款|实付金额|实付|实扣金额)" + LINK + MONEY);
@@ -69,6 +70,19 @@ final class Funding {
 
     String partId() {
         return partId;
+    }
+
+    boolean conflictsWith(Funding other) {
+        if (other == null) {
+            return false;
+        }
+        boolean amounts = cents != null && other.cents != null && !cents.equals(other.cents);
+        boolean bank = !Facts.bank(card).equals(Facts.bank(other.card));
+        String tail = Facts.tail(card);
+        String otherTail = Facts.tail(other.card);
+        boolean known = !tail.isEmpty() && !otherTail.isEmpty();
+        boolean cards = known && !tail.equals(otherTail) || Book.differentCardTypes(card, other.card);
+        return amounts || cards || bank || !wallet.equals(other.wallet);
     }
 
     boolean linked() {
@@ -217,6 +231,32 @@ final class Funding {
         return amount;
     }
 
+    /**
+     * 有明确拆分的付款与无标识的普通总额提醒可能重复。单凭同额不能静默合并。
+     */
+    static boolean plainReminder(Entry total, Entry plain) {
+        Funding split = total.getFunding();
+        if (split == null || split.cents == null) {
+            return false;
+        }
+        if (!total.posted() || !plain.posted()) {
+            return false;
+        }
+        boolean timely = Math.abs(total.getTime() - plain.getTime()) <= REMINDER_WINDOW_MS;
+        if (!timely || !total.getCents().equals(plain.getCents())) {
+            return false;
+        }
+        boolean named = Book.hasReference(plain) || !plain.getMerchant().isEmpty() || !plain.getAccount().isEmpty();
+        boolean personal = plain.details().hasPersonalDetails() || total.details().hasPersonalDetails();
+        if (named || personal) {
+            return false;
+        }
+        if (!plain.needsCategory() || !plain.details().product().isEmpty()) {
+            return false;
+        }
+        return plain.getPlatform().isEmpty() && plain.getDebitId().isEmpty() && !Book.protectedRow(plain);
+    }
+
     static boolean alipayTotal(Entry row) {
         return row.sources().contains(Source.ALIPAY) || row.sources().contains(Source.ALIPAY_BILL)
             || row.sources().contains(Source.ALIPAY_PAGE);
@@ -237,10 +277,12 @@ final class Funding {
      * 只有完整匹配银行的通道名称时才忽略商户差异，带门店名的摘要仍需核对。
      */
     static boolean gateway(Entry row) {
-        String name = row.getMerchant();
-        boolean generic = name.equals("支付宝快捷") || name.equals("支付宝快捷支付") || name.equals("支付宝支付")
+        return gatewayName(row.getMerchant()) && bankPart(row);
+    }
+
+    static boolean gatewayName(String name) {
+        return name.equals("支付宝快捷") || name.equals("支付宝快捷支付") || name.equals("支付宝支付")
             || name.equals(Source.ALIPAY.label());
-        return generic && bankPart(row);
     }
 
     static boolean eligible(Entry total, Entry part) {

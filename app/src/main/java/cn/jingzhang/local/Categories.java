@@ -41,9 +41,17 @@ final class Categories {
         + "(?:支付|收款|消费|交易|扣款|支出|商户|付款|收款码|收款方|订单|转账|还款|红包|未知|其他|个人|暂无|无)"
         + "|.*(?:支付科技有限公司|支付有限公司|备付金|特约商户|待补充|尾号|•••).*|[^\\p{L}]+");
     private static final Pattern SPACES = Pattern.compile("[\\s·_（）()\\-—/.:]+");
+    private static final Pattern SHOP_FORMAT = Pattern.compile("[\\s()]+");
+    private static final Pattern MULTI_PURPOSE = Pattern.compile("便利店|便利超市|生活超市|综合超市|商场服务台|"
+        + "综合商店|百货商场|生活广场|生活服务中心|聚合收款|超市收银台");
+    private static final Pattern SUPPLIES = Pattern.compile("(?:酒店|宾馆|医院|饭店|咖啡|奶茶|火锅|地铁|药房|"
+        + "电影院|民宿|烘焙|航空|餐饮|早餐|口腔)(?:专用|同款)?(?:设备|配件|培训|器材|用品|耗材|"
+        + "原材料|原料|管理软件|模型|玩具|布草|加盟|家具)|咖啡机|面包机|充电桩配件");
+    private static final Pattern MARKETPLACE = Pattern.compile("淘宝闪购|美团外卖|美团|饿了么|淘宝|天猫|京东|拼多多|抖音");
     private static final String[][] PRESETS = {
-        {"健康/药品", "药房", "药店", "大药", "医药", "买药", "药品", "布洛芬", "感冒药"},
-        {"健康/医疗", "医院", "诊所", "体检", "挂号", "医疗", "门诊", "牙科", "口腔"},
+        {"健康/药品", "药房", "药店", "大药", "医药", "买药", "药品", "布洛芬", "感冒药", "感冒灵", "止咳糖浆",
+            "退烧药", "药片", "药用胶囊", "医用口罩", "创可贴", "体温计", "处方药", "药品费"},
+        {"健康/医疗", "医院", "诊所", "体检", "挂号", "医疗", "门诊", "牙科", "口腔", "卫生院", "社区卫生服务中心", "急诊"},
         {"健康/运动", "健身", "游泳馆", "羽毛球馆"},
         {"交通/加油充电", "加油", "中石化", "中石油", "充电桩", "充电费", "特来电"},
         {"居家/水电燃气", "水费", "电费", "燃气", "国家电网", "南方电网", "自来水公司", "供电公司"},
@@ -58,29 +66,36 @@ final class Categories {
         {"旅行/机票", "机票", "航旅", "航空"},
         {"旅行/住宿", "酒店", "宾馆", "民宿", "旅馆"},
         {"旅行/景点", "景区", "景点", "乐园门票"},
-        {"学习/书籍文具", "图书", "书店", "文具", "书城"},
-        {"学习/课程", "课程", "培训", "教育", "网课"},
+        {"学习/书籍文具", "图书", "书店", "文具", "书城", "绘本", "真题", "教辅", "教材", "字帖", "练习册",
+            "中性笔", "铅笔", "课本"},
+        {"学习/课程", "课程", "培训", "教育", "网课", "英语班", "辅导班", "补习班"},
         {SOFTWARE, "软件订阅", "网盘会员", "云存储会员", "软件会员", "chatgpt plus"},
         {MEDIA, "视频会员", "音乐会员", "爱奇艺会员", "优酷会员", "哔哩哔哩大会员"},
         {MEMBERSHIP, "连续包月", "连续包年", RENEWAL, "连续包季", "会员续费"},
         {"数码/软件服务", "云服务", "云存储", "网盘", "chatgpt", "openai", "icloud", "软件服务"},
         {"娱乐/影音", "爱奇艺", "腾讯视频", "网易云音乐", "哔哩哔哩"},
-        {"数码/设备配件", "电脑", "耳机", "数码", "手机壳", "键盘", "鼠标", "充电器", "显示器", "数据线"},
+        {"数码/设备配件", "电脑", "耳机", "数码", "手机壳", "键盘", "鼠标", "充电器", "显示器", "数据线",
+            "充电线", "手机配件", "充电头", "移动电源", "钢化膜", "硬盘", "路由器", "转接线", "蓝牙音箱"},
         {"娱乐/电影演出", "影城", "电影", "演出", "剧院", "猫眼", "淘票票"},
         {"娱乐/游戏", "游戏", "点券", "steam"},
-        {"购物/服饰鞋包", "服饰", "服装", "鞋店", "衣服", "衬衫", "羽绒服", "运动鞋"},
+        {"购物/服饰鞋包", "服饰", "服装", "鞋店", "衣服", "衬衫", "羽绒服", "运动鞋", "袜子", "外套", "长裤", "短袖"},
         {"购物/母婴", "母婴", "纸尿裤"},
-        {"购物/美妆护肤", "美妆", "护肤", "化妆品"},
-        {"日用/生活用品", "洗衣液", "卫生纸", "纸巾", "牙膏", "洗发水", "沐浴露", "日用品"},
+        {"购物/美妆护肤", "美妆", "护肤", "化妆品", "护肤面膜", "口红"},
+        {"日用/个人护理", "理发店", "理发工作室", "美发沙龙", "美发店", "理发馆", "剪发服务", "洗剪吹", "快剪店"},
+        {"日用/生活用品", "洗衣液", "卫生纸", "纸巾", "牙膏", "洗发水", "沐浴露", "日用品", "抽纸", "洗洁精",
+            "面巾纸", "卷纸", "洗手液", "垃圾袋", "牙刷", "牙线", "香皂", "保鲜膜", "洗衣粉", "洗衣凝珠", "湿巾"},
         {"日用/便利店", "便利店", "便利超市", "美宜佳", "便利蜂", "罗森便利", "全家便利", "7-eleven", "苏果便利", "好邻居便利"},
         {"日用/生鲜", "生鲜", "菜场", "盒马", "水果", "买菜", "菜市场", "朴朴"},
         {"日用/超市", "超市", "商超", "山姆", "沃尔玛", "大润发", "永辉", "苏果"},
         {"餐饮/咖啡茶饮", "咖啡", "奶茶", "茶饮", "茶百道", "瑞幸", "星巴克", "霸王茶姬", "蜜雪冰城", "喜茶", "库迪"},
         {"餐饮/烘焙零食", "烘焙", "面包", "蛋糕", "零食", "甜品"},
-        {"餐饮/早餐", "早餐", "早饭", "包子铺"},
+        {"餐饮/早餐", "早餐", "早饭", "包子铺", "早点铺", "早点店", "早餐铺"},
         {"餐饮/正餐", "餐厅", "饭店", "面馆", "食堂", "汉堡", "肯德基", "麦当劳", "火锅", "食府", "披萨", "小吃",
             "午餐", "晚餐", "午饭", "晚饭", "快餐", "米线", "麻辣烫", "烧烤", "盖饭", "便当",
-            "螺蛳粉", "螺狮粉", "米粉店", "黄焖鸡", "沙县小吃", "麻辣香锅", "馄饨", "饺子馆", "炸鸡", "牛肉面"},
+            "螺蛳粉", "螺狮粉", "米粉店", "黄焖鸡", "沙县小吃", "麻辣香锅", "馄饨", "饺子馆", "炸鸡", "牛肉面",
+            "牛肉粉", "羊肉粉", "酸辣粉", "汤粉", "炒粉", "肉夹馍", "麻辣拌", "盖浇饭", "米粉套餐", "炒饭",
+            "猪脚饭", "鸡腿饭", "卤肉饭", "酸菜鱼", "肠粉", "煎饼", "拌面", "拉面", "水饺", "小笼包", "粥铺"},
+        {"餐饮/餐饮权益", "超级吃货卡", "外卖神券包"},
         {"人情/礼物", "礼品", "礼物", "鲜花"},
         {"人情/随礼", "随礼", "礼金"}
     };
@@ -106,7 +121,8 @@ final class Categories {
             return;
         }
         String merchant = row.getMerchant();
-        if (!merchant.equals(row.getPlatform()) && !merchantKey(merchant).isEmpty()) {
+        boolean identifiable = !merchant.equals(row.getPlatform()) && !merchantKey(merchant).isEmpty();
+        if (identifiable && !MULTI_PURPOSE.matcher(merchant).find()) {
             choose(row, merchant, MERCHANT, PRESETS);
         }
     }
@@ -121,6 +137,14 @@ final class Categories {
             return "";
         }
         return key;
+    }
+
+    /**
+     * 仅对学习样本消除空格、括号差异，保留括号内的分店名称。手工规则仍按原键保存。
+     */
+    static String learningKey(String merchant) {
+        String key = merchantKey(merchant);
+        return SHOP_FORMAT.matcher(key).replaceAll("");
     }
 
     /**
@@ -160,7 +184,14 @@ final class Categories {
         if (NOTIFICATION.equals(origin) && !platform.isEmpty()) {
             hint = hint.replace(platform, "");
         }
-        if (choose(row, product, PRODUCT, PRESETS) || choose(row, shop, MERCHANT, PRESETS)) {
+        if (choose(row, product, PRODUCT, PRESETS)) {
+            return;
+        }
+        if (MULTI_PURPOSE.matcher(shop).find() || SUPPLIES.matcher(shop).find()) {
+            hint = hint.replace(shop, "");
+            shop = "";
+        }
+        if (choose(row, shop, MERCHANT, PRESETS)) {
             return;
         }
         if (choose(row, hint, origin, PRESETS) || choose(row, hint, origin, BROAD)) {
@@ -174,7 +205,7 @@ final class Categories {
         if (choose(row, product, PRODUCT, BROAD) || choose(row, shop, MERCHANT, BROAD)) {
             return;
         }
-        if (choose(row, platform, PLATFORM, PRESETS) || choose(row, platform, PLATFORM, BROAD)) {
+        if (!MARKETPLACE.matcher(platform).matches() && choose(row, platform, PLATFORM, PRESETS)) {
             return;
         }
         if (Facts.OTHER.equals(row.getCategory())) {
@@ -225,7 +256,8 @@ final class Categories {
         if (text.isEmpty()) {
             return "";
         }
-        String key = Facts.withoutGateways(text).replace("淘宝闪购", "").toLowerCase(Locale.ROOT);
+        String clean = SUPPLIES.matcher(Facts.withoutGateways(text)).replaceAll(" ");
+        String key = clean.replace("淘宝闪购", "").toLowerCase(Locale.ROOT);
         for (String[] rule : catalog) {
             for (int i = 1; i < rule.length; i++) {
                 if (key.contains(rule[i])) {

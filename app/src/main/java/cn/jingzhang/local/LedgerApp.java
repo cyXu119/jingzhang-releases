@@ -39,6 +39,10 @@ public final class LedgerApp extends Application {
      * 配送线索只在工作线程中短暂停留。
      */
     private final DeliveryInbox deliveries = new DeliveryInbox();
+    /**
+     * 主线程只负责计时，读取和修改账目仍串行执行。
+     */
+    private final Runnable checkDeliveries = () -> worker.execute(this::settleDeliveries);
     private Options options;
     /**
      * 待核对提醒与常驻守护分开控制。
@@ -230,8 +234,8 @@ public final class LedgerApp extends Application {
             if (!authorized(source, time)) {
                 return;
             }
-            List<Entry> changes = paymentChanges(row);
-            if (savePayment(changes)) {
+            List<Entry> changes = recordPayment(row);
+            if (!changes.isEmpty()) {
                 String status = noticeOutcome(row, changes);
                 capture.observe(source, time, row.awaitingRate() ? "已记外币" : status);
                 if (row.awaitingRate()) {
@@ -256,7 +260,8 @@ public final class LedgerApp extends Application {
         expireDeliveries();
         Entry update = deliveries.receive(book, hint, System.currentTimeMillis());
         if (update == null) {
-            capture.observe(source, time, "配送进度，未定位到唯一付款");
+            capture.observe(source, time, CaptureStatus.DELIVERY_RECEIVED);
+            scheduleDeliveries();
             main.postDelayed(() -> worker.execute(this::expireDeliveries), DeliveryHint.WINDOW);
         } else if (authorized(source, time)) {
             boolean saved = save(Collections.singletonList(update));
@@ -264,11 +269,45 @@ public final class LedgerApp extends Application {
         }
     }
 
+    private void scheduleDeliveries() {
+        main.removeCallbacks(checkDeliveries);
+        if (deliveries.waiting()) {
+            main.postDelayed(checkDeliveries, DeliveryInbox.SETTLE_DELAY);
+        }
+    }
+
+    private void settleDeliveries() {
+        expireDeliveries();
+        if (!ready() || !options.access()) {
+            deliveries.clear();
+            return;
+        }
+        List<DeliveryHint> applied = new ArrayList<>();
+        List<Entry> changes = deliveries.settle(book, applied);
+        if (!changes.isEmpty()) {
+            reportDeliveries(applied, save(changes));
+        }
+    }
+
     private void expireDeliveries() {
         deliveries.expire(System.currentTimeMillis(), options::accepts);
     }
 
-    private List<Entry> paymentChanges(Entry row) {
+    private void reportDeliveries(List<DeliveryHint> applied, boolean saved) {
+        for (DeliveryHint hint : applied) {
+            capture.observe(hint.source(), hint.time(), saved ? "已为原付款补充商户" : "保存失败");
+        }
+    }
+
+    private List<Entry> recordPayment(Entry row) {
+        List<DeliveryHint> applied = new ArrayList<>();
+        List<Entry> changes = paymentChanges(row, applied);
+        boolean saved = savePayment(changes);
+        reportDeliveries(applied, saved);
+        return saved ? changes : Collections.emptyList();
+    }
+
+    private List<Entry> paymentChanges(Entry row, List<DeliveryHint> applied) {
         if (!deliveries.waiting()) {
             return book.changes(row);
         }
@@ -277,7 +316,9 @@ public final class LedgerApp extends Application {
             deliveries.clear();
             return book.changes(row);
         }
-        return deliveries.changes(book, row);
+        List<Entry> changes = deliveries.changes(book, row, applied);
+        scheduleDeliveries();
+        return changes;
     }
 
     /**
@@ -337,7 +378,7 @@ public final class LedgerApp extends Application {
                 return;
             }
             if (WechatPageService.authorized(options, time)) {
-                boolean saved = savePayment(paymentChanges(row));
+                boolean saved = !recordPayment(row).isEmpty();
                 capture.observe(Source.WECHAT_PAGE, time, saved ? pageOutcome(row) : "保存失败");
             }
         });
@@ -369,7 +410,7 @@ public final class LedgerApp extends Application {
                 capture.observe(Source.ALIPAY_PAGE, time, "已处理过");
                 return;
             }
-            boolean saved = savePayment(paymentChanges(row));
+            boolean saved = !recordPayment(row).isEmpty();
             capture.observe(Source.ALIPAY_PAGE, time, saved ? pageOutcome(row) : "保存失败");
         });
     }
@@ -485,15 +526,17 @@ public final class LedgerApp extends Application {
     }
 
     /**
-     * 两条明细必须仍是预览时的版本，避免用户确认期间覆盖新的凭证。
+     * 所有明细必须仍是预览时的版本，避免用户确认期间覆盖新的凭证。
      */
-    void separateDebit(Entry first, Entry second, Consumer<String> callback) {
+    void separateDebit(List<Entry> items, Consumer<String> callback) {
         worker.execute(() -> {
-            if (!ready() || !canResolve(first, second)) {
+            boolean available = ready() && !items.isEmpty();
+            if (!available || items.stream().anyMatch(this::outdated)) {
                 respond(callback, "账目已更新，请重新打开");
                 return;
             }
-            List<Entry> changes = CombinedDebit.separate(book.get(first.getDebitId()), first, second);
+            Entry bank = book.get(items.get(0).getDebitId());
+            List<Entry> changes = CombinedDebit.separate(bank, items);
             if (changes.isEmpty()) {
                 respond(callback, "合并扣款已变化，请重新查看");
                 return;

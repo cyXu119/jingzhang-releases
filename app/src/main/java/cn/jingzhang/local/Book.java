@@ -24,6 +24,9 @@ final class Book {
     private static final long NO_AMOUNT_WINDOW = 20_000L;
     private static final long WEAK_MATCH_WINDOW = 45_000L;
     private static final long OVERLAP_WINDOW = 2 * WEAK_MATCH_WINDOW;
+    private static final long SIMULTANEOUS = 1_000L;
+    private static final long SEPARATE_MOMENTS = 2_000L;
+    private static final int MIN_DISTINCT_PAYMENTS = 2;
     private static final int NO_MATCH = -1;
     private static final int AMBIGUOUS = 0;
     private static final int CONFIDENT = 1;
@@ -45,7 +48,10 @@ final class Book {
      * 银行扣款编号到支付总额编号的索引。两条原始记录均保留，展示和统计仅使用总额。
      */
     private final Map<String, String> included = new HashMap<>();
-    private final Map<String, Long> refunded = new HashMap<>();
+    /**
+     * 按原交易维护退款上限和先到账后补原单的凭证。
+     */
+    private final RefundLedger refunds = new RefundLedger();
 
     void put(Entry row) {
         Entry previous = rows.put(row.getId(), row);
@@ -64,7 +70,7 @@ final class Book {
                 if (group.isEmpty()) {
                     byTime.remove(previous.getTime());
                 }
-                updateRefundTotal(previous, -1);
+                refunds.update(previous, false);
             }
         }
         for (String key : row.signatures()) {
@@ -79,16 +85,7 @@ final class Book {
                 included.put(split.partId(), row.getId());
             }
             byTime.computeIfAbsent(row.getTime(), unused -> new ArrayList<>()).add(row);
-            updateRefundTotal(row, 1);
-        }
-    }
-
-    private void updateRefundTotal(Entry row, int direction) {
-        if (!row.posted() || row.getRelated().isEmpty()) {
-            return;
-        }
-        if (row.getKind() == Entry.Kind.REFUND) {
-            refunded.merge(row.getRelated(), direction * row.getCents(), Long::sum);
+            refunds.update(row, true);
         }
     }
 
@@ -159,6 +156,63 @@ final class Book {
      * 将新到的付款凭证和已解决的待核对项一起提交。组合支付仍按原有的分项金额单独核实。
      */
     List<Entry> changes(Entry incoming) {
+        List<Entry> updates = checkFunding(incoming, paymentChanges(incoming));
+        boolean singleUpdate = updates.size() == 1 && updates.get(0) == incoming;
+        if (singleUpdate && incoming.sources().size() > 1) {
+            updates = recheckSimultaneous(incoming, updates);
+        }
+        if (!refunds.waiting() || incoming.getKind() != Entry.Kind.EXPENSE) {
+            return updates;
+        }
+        List<Entry> result = new ArrayList<>(updates);
+        for (Entry payment : updates) {
+            boolean paid = payment.posted() && payment.getKind() == Entry.Kind.EXPENSE;
+            if (paid && !included(payment)) {
+                refunds.append(this, payment, result);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 同一通知更新或相同交易单号会在入账前合并。不同通知且没有标识时，
+     * 保留拆分凭证计入收支，普通提醒可由用户核实为另一次独立消费。
+     */
+    private List<Entry> checkFunding(Entry incoming, List<Entry> updates) {
+        if (!walletPayment(incoming)) {
+            return updates;
+        }
+        Entry peer = onlyPeer(incoming, Entry.Kind.EXPENSE);
+        if (peer == null || !walletPayment(peer)) {
+            return updates;
+        }
+        Entry total = incoming.getFunding() == null ? peer : incoming;
+        Entry plain = incoming == total ? peer : incoming;
+        if (!Funding.plainReminder(total, plain)) {
+            return updates;
+        }
+        Entry check = plain.copy();
+        check.setReview("可能是组合支付的总额");
+        check.setRelated(total.getId());
+        if (plain == incoming) {
+            return Collections.singletonList(check);
+        }
+        List<Entry> result = new ArrayList<>(updates);
+        result.add(check);
+        return result;
+    }
+
+    private boolean walletPayment(Entry row) {
+        return row.posted() && row.getKind() == Entry.Kind.EXPENSE && !row.getEdited()
+            && row.sources().size() == 1 && row.sources().contains(Source.ALIPAY)
+            && row.getRelated().isEmpty() && row.getDebitId().isEmpty() && !refunds.hasRefund(row);
+    }
+
+    private List<Entry> paymentChanges(Entry incoming) {
+        List<Entry> funded = resolveInvestment(incoming);
+        if (!funded.isEmpty()) {
+            return funded;
+        }
         List<Entry> route = paymentRoute(incoming);
         if (!route.isEmpty()) {
             return combineProofs(route);
@@ -173,7 +227,14 @@ final class Book {
             return Arrays.asList(joined, removed(pending, true));
         }
         Entry previous = get(incoming.getId());
-        if (previous == null || previous.awaitingAmount()) {
+        if (previous == null && CombinedDebit.detailPage(incoming)) {
+            List<Entry> corrected = correctDebit(incoming);
+            if (!corrected.isEmpty()) {
+                return corrected;
+            }
+        }
+        boolean newPayment = previous == null || previous.awaitingAmount();
+        if (newPayment || !previous.sources().containsAll(incoming.sources())) {
             List<Entry> group = debitGroup(incoming, false);
             if (!group.isEmpty()) {
                 return CombinedDebit.join(group);
@@ -222,7 +283,7 @@ final class Book {
             return Collections.emptyList();
         }
         long time = focus.getTime();
-        long radius = CombinedDebit.window(history) * 2;
+        long radius = CombinedDebit.window(history);
         List<Entry> nearby = new ArrayList<>();
         nearby.add(focus);
         for (List<Entry> rows : byTime.subMap(time - radius, true, time + radius, true).values()) {
@@ -232,10 +293,56 @@ final class Book {
                 }
             }
         }
-        if (nearby.stream().anyMatch(row -> included(row) || refunded.containsKey(row.getId()))) {
+        if (nearby.stream().anyMatch(row -> included(row) || refunds.hasRefund(row))) {
             return Collections.emptyList();
         }
         return CombinedDebit.match(nearby, history);
+    }
+
+    /**
+     * 支付页晚于合计与明细到达时，明确的另一张卡或余额可以推翻之前推断的扣款方式。
+     * 只在分开后有唯一且可靠的同笔凭证时重算，整组一次写入，避免多记一笔支付页。
+     */
+    private List<Entry> correctDebit(Entry page) {
+        if (page.getAccount().isEmpty() || protectedRow(page)) {
+            return Collections.emptyList();
+        }
+        Entry peer = onlyPeer(page, Entry.Kind.EXPENSE);
+        if (peer == null || peer.getDebitId().isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (!conflictingPayment(peer, page)) {
+            return Collections.emptyList();
+        }
+        Entry bank = get(peer.getDebitId());
+        if (bank == null || Math.abs(peer.getTime() - page.getTime()) > SAME_CHANNEL_WINDOW) {
+            return Collections.emptyList();
+        }
+        long time = bank.getTime();
+        long span = CombinedDebit.window(true);
+        List<Entry> items = new ArrayList<>();
+        for (List<Entry> group : byTime.subMap(time - span, true, time + span, true).values()) {
+            for (Entry item : group) {
+                if (!bank.getId().equals(item.getDebitId())) {
+                    continue;
+                }
+                if (personalEntry(item) || refunds.hasRefund(item)) {
+                    return Collections.emptyList();
+                }
+                items.add(item);
+            }
+        }
+        List<Entry> changes = CombinedDebit.separate(bank, items, false);
+        for (int i = 1; i < changes.size(); i++) {
+            Entry item = changes.get(i);
+            if (peer.getId().equals(item.getId()) && score(item, page) == CONFIDENT) {
+                Entry enriched = merge(item, page);
+                classify(enriched);
+                changes.set(i, enriched);
+                return changes;
+            }
+        }
+        return Collections.emptyList();
     }
 
     /**
@@ -293,7 +400,7 @@ final class Book {
         if (before.sources().containsAll(incoming.sources()) || protectedRow(incoming)) {
             return null;
         }
-        Entry pending = onlyPeer(incoming);
+        Entry pending = onlyPeer(incoming, incoming.getKind());
         if (pending == null || !incoming.getId().equals(pending.getRelated())) {
             return null;
         }
@@ -303,14 +410,58 @@ final class Book {
         return score(incoming, pending) == CONFIDENT ? pending : null;
     }
 
-    private Entry onlyPeer(Entry incoming) {
+    /**
+     * 普通扣款可能先后补成双来源定投，也可能先被误认为另一笔有商户的消费。
+     * 只处理本次新增的证据，已编辑、已退款或者不唯一的记录留在原处。
+     */
+    private List<Entry> resolveInvestment(Entry incoming) {
+        boolean dual = incoming.sources().contains(Source.ALIPAY)
+            && (incoming.from(Source.Family.BANK) || incoming.from(Source.Family.MESSAGE));
+        boolean expense = dual && incoming.getKind() == Entry.Kind.EXPENSE && !ServiceNotice.present(incoming);
+        boolean candidate = incoming.investment() || expense;
+        if (!candidate || !freeForInvestment(incoming)) {
+            return Collections.emptyList();
+        }
+        Entry peer = onlyPeer(incoming, expense ? Entry.Kind.TRANSFER : Entry.Kind.EXPENSE);
+        if (peer == null || personalEntry(peer)) {
+            return Collections.emptyList();
+        }
+        if (incoming.investment() && ServiceNotice.separatePurchase(incoming, peer)) {
+            Entry purchase = peer.copy();
+            purchase.setReview("");
+            purchase.setRelated("");
+            classify(purchase);
+            return Arrays.asList(incoming, purchase);
+        }
+        if (!expense || !peer.investment()) {
+            return Collections.emptyList();
+        }
+        if (!freeForInvestment(peer) || !ServiceNotice.matches(peer, incoming)) {
+            return Collections.emptyList();
+        }
+        return Arrays.asList(ServiceNotice.join(peer, incoming), removed(incoming, true));
+    }
+
+    private static boolean personalEntry(Entry row) {
+        return protectedRow(row) || row.details().hasPersonalDetails();
+    }
+
+    private boolean independent(Entry row) {
+        return row.getDebitId().isEmpty() && row.getRelated().isEmpty() && !refunds.hasRefund(row);
+    }
+
+    private boolean freeForInvestment(Entry row) {
+        return row.posted() && !personalEntry(row) && !included(row) && independent(row);
+    }
+
+    private Entry onlyPeer(Entry incoming, Entry.Kind kind) {
         long time = incoming.getTime();
         Entry peer = null;
         NavigableMap<Long, List<Entry>> nearby =
             byTime.subMap(time - PAYMENT_WINDOW, true, time + PAYMENT_WINDOW, true);
         for (List<Entry> group : nearby.values()) {
             for (Entry row : group) {
-                if (row.getKind() != incoming.getKind() || row.getId().equals(incoming.getId())) {
+                if (row.getKind() != kind || row.getId().equals(incoming.getId())) {
                     continue;
                 }
                 if (!incoming.getCents().equals(row.getCents()) || included(row)) {
@@ -351,8 +502,8 @@ final class Book {
     Entry reconcile(Entry input) {
         Entry result = reconcileEvidence(input);
         if (result != null) {
-            Entry before = get(result.getId());
-            if (before != null && before.awaitingAmount()) {
+            boolean automatic = !result.getEdited() && !result.getIgnored();
+            if (automatic && result.getRelated().isEmpty()) {
                 assignRefund(result);
             }
             classify(result);
@@ -425,7 +576,7 @@ final class Book {
             if (correction && existing.getEdited()) {
                 return null;
             }
-            boolean methodConflict = order && conflictingPayment(existing, incoming);
+            boolean methodConflict = conflictingPayment(existing, incoming) || differentParents(existing, incoming);
             if (!methodConflict && !differentAmount(existing, incoming)) {
                 return merge(existing, incoming);
             }
@@ -437,7 +588,7 @@ final class Book {
             incoming.signatures().add(mismatch);
             String reason = order ? "同一订单的实付金额不同" : "交易单号一致，金额不同";
             if (methodConflict) {
-                reason = "同一订单的扣款账户或渠道不同";
+                reason = "交易凭证的原单、账户或渠道不同";
             }
             incoming.setReview(settlement ? "同一银行通知的结算额不一致" : reason);
             incoming.setRelated(id);
@@ -449,11 +600,13 @@ final class Book {
                 return match;
             }
         }
-        assignRefund(incoming);
         return incoming;
     }
 
     static boolean conflictingPayment(Entry first, Entry second) {
+        if (first.getFunding() != null && first.getFunding().conflictsWith(second.getFunding())) {
+            return true;
+        }
         if (conflict(first.getChannel(), second.getChannel()) || incompatibleAccounts(first, second)) {
             return true;
         }
@@ -469,8 +622,14 @@ final class Book {
         boolean sameKind = existing.getKind() == incoming.getKind();
         boolean bill = incoming.from(Source.Family.BILL) && sameKind;
         boolean fund = existing.investment() && incoming.investment() && !existing.getEdited();
-        boolean supported = bill || fund;
+        boolean receipt = sameKind && incoming.from(Source.Family.RECEIPT) && !protectedRow(existing);
+        boolean supported = bill || fund || receipt;
         if (!supported || differentAmount(existing, incoming)) {
+            return null;
+        }
+        boolean otherShop = receipt && differentStores(existing, incoming, sameStore(existing, incoming));
+        boolean otherAccount = receipt && conflictingPayment(existing, incoming);
+        if (otherAccount || otherShop) {
             return null;
         }
         Entry copy = existing.copy();
@@ -489,11 +648,11 @@ final class Book {
      * 只沿明细找到同卡、同额、不同来源的唯一原凭证，防止补发通知再记一次。
      */
     private Entry supplementDebit(Entry incoming) {
-        if (!CombinedDebit.candidate(incoming, true)) {
+        if (!CombinedDebit.candidate(incoming, true) && !CombinedDebit.summaryPage(incoming)) {
             return null;
         }
         long time = incoming.getTime();
-        long span = SAME_ISSUER_WINDOW + CombinedDebit.window(true);
+        long span = CombinedDebit.window(false) + CombinedDebit.window(true);
         Entry match = null;
         for (List<Entry> entries : byTime.subMap(time - span, true, time + span, true).values()) {
             for (Entry item : entries) {
@@ -501,7 +660,7 @@ final class Book {
                     continue;
                 }
                 Entry bank = get(item.getDebitId());
-                if (bank == match || !CombinedDebit.sameCard(bank, incoming, SAME_ISSUER_WINDOW)) {
+                if (bank == match || !CombinedDebit.sameCard(bank, incoming, CombinedDebit.window(false))) {
                     continue;
                 }
                 if (score(bank, incoming) == CONFIDENT) {
@@ -515,6 +674,28 @@ final class Book {
         return match == null ? null : merge(match, incoming);
     }
 
+    private static boolean differentParents(Entry first, Entry second) {
+        return conflict(PaymentParser.parentPayment(first), PaymentParser.parentPayment(second));
+    }
+
+    private static boolean noticeRefresh(Entry saved, Entry incoming) {
+        if (!PaymentParser.samePostedNotice(saved, incoming) || differentAmount(saved, incoming)) {
+            return false;
+        }
+        boolean difference = differentPlatforms(saved, incoming) || differentParents(saved, incoming);
+        if (conflictingPayment(saved, incoming) || difference) {
+            return false;
+        }
+        boolean distinctReferences = hasReference(saved) && hasReference(incoming);
+        if (distinctReferences || OrderEvidence.conflictingNumbers(saved, incoming)) {
+            return false;
+        }
+        String left = Categories.merchantKey(saved.getMerchant());
+        String right = Categories.merchantKey(incoming.getMerchant());
+        boolean merchantConflict = conflict(left, right) && !gateway(saved) && !gateway(incoming);
+        return !merchantConflict && !conflict(saved.details().product(), incoming.details().product());
+    }
+
     private Entry find(Entry incoming) {
         long window = incoming.from(Source.Family.BILL) ? STATEMENT_WINDOW : PAYMENT_WINDOW;
         long time = incoming.getTime();
@@ -523,11 +704,15 @@ final class Book {
         Entry reminder = null;
         Entry match = null;
         int strength = NO_MATCH;
+        List<Entry> alternatives = null;
         for (List<Entry> group : byTime.subMap(time - window, true, time + window, true).values()) {
             for (Entry candidate : group) {
+                if (noticeRefresh(candidate, incoming)) {
+                    return merge(candidate, incoming);
+                }
                 int score = score(candidate, incoming);
                 if (score == CONFIDENT && ServiceNotice.matches(candidate, incoming)) {
-                    if (included(candidate) || refunded.containsKey(candidate.getId())) {
+                    if (included(candidate) || refunds.hasRefund(candidate)) {
                         score = AMBIGUOUS;
                     }
                 }
@@ -542,6 +727,13 @@ final class Book {
                     }
                     continue;
                 }
+                if (count == 1) {
+                    alternatives = new ArrayList<>();
+                    alternatives.add(match);
+                }
+                if (alternatives != null) {
+                    alternatives.add(candidate);
+                }
                 count++;
                 match = candidate;
                 strength = score;
@@ -553,11 +745,17 @@ final class Book {
         if (count == 0) {
             return reminders == 1 ? merge(reminder, incoming) : null;
         }
+        if (alternatives != null) {
+            Entry sameMoment = sameMoment(incoming, alternatives);
+            if (sameMoment != null) {
+                return mergeDebit(sameMoment, incoming);
+            }
+        }
         if (count == 1 && strength == CONFIDENT) {
             if (ServiceNotice.matches(match, incoming)) {
                 return ServiceNotice.join(match, incoming);
             }
-            return merge(match, incoming);
+            return mergeDebit(match, incoming);
         }
         if (incoming.getCents() == null && incoming.getForeign() == null) {
             return null;
@@ -576,6 +774,134 @@ final class Book {
     }
 
     /**
+     * 先到的短信可能让两笔同额付款看起来同时发生。补齐付款时刻后，再检查刚才搁置的普通凭证。
+     * 每笔只收一张互补凭证，两个候选指向同一笔时整批保留，不在后台合并两笔已入账的支出。
+     */
+    private List<Entry> recheckSimultaneous(Entry incoming, List<Entry> updates) {
+        if (!simpleDebit(incoming)) {
+            return updates;
+        }
+        long time = incoming.getTime();
+        List<Entry> paid = new ArrayList<>();
+        List<Entry> waiting = new ArrayList<>();
+        paid.add(incoming);
+        NavigableMap<Long, List<Entry>> nearby =
+            byTime.subMap(time - WEAK_MATCH_WINDOW, true, time + WEAK_MATCH_WINDOW, true);
+        for (List<Entry> group : nearby.values()) {
+            for (Entry row : group) {
+                if (incoming.getId().equals(row.getId()) || !incoming.getCents().equals(row.getCents())) {
+                    continue;
+                }
+                if (row.getKind() != Entry.Kind.EXPENSE || !same(incoming.getChannel(), row.getChannel())) {
+                    continue;
+                }
+                if (MULTIPLE_MATCHES.equals(row.getReview()) && row.sources().size() == 1) {
+                    Entry proof = row.copy();
+                    proof.setReview("");
+                    waiting.add(proof);
+                } else {
+                    paid.add(row);
+                }
+            }
+        }
+        boolean ambiguous = waiting.size() > paid.size() || paid.size() < MIN_DISTINCT_PAYMENTS;
+        if (waiting.isEmpty() || ambiguous) {
+            return updates;
+        }
+        List<Entry> result = new ArrayList<>(updates);
+        Set<String> used = new HashSet<>();
+        for (Entry proof : waiting) {
+            Entry saved = sameMoment(proof, paid);
+            if (saved == null || !used.add(saved.getId())) {
+                return updates;
+            }
+            Entry joined = mergeDebit(saved, proof);
+            classify(joined);
+            if (saved == incoming) {
+                result.set(0, joined);
+            } else {
+                result.add(joined);
+            }
+            result.add(removed(proof, true));
+        }
+        return result;
+    }
+
+    /**
+     * 同一笔普通扣款以钱包的付款时刻为先，其次为手机银行，最后才用短信送达时刻。
+     * 避免迟到的短信改变后续同额支付的先后顺序。跨日和手工时间不做调整。
+     */
+    private Entry mergeDebit(Entry saved, Entry incoming) {
+        Entry result = merge(saved, incoming);
+        if (Math.abs(saved.getTime() - incoming.getTime()) > SAME_CHANNEL_WINDOW) {
+            return result;
+        }
+        if (!simpleDebit(saved) || !simpleDebit(incoming)) {
+            return result;
+        }
+        boolean prefer = incoming.from(Source.Family.WALLET)
+            || incoming.from(Source.Family.BANK) && !saved.from(Source.Family.BANK);
+        boolean sameDate = Ui.local(saved.getTime()).toLocalDate().equals(Ui.local(incoming.getTime()).toLocalDate());
+        boolean refineTime = prefer && !saved.from(Source.Family.WALLET);
+        if (refineTime && sameDate) {
+            result.setTime(incoming.getTime());
+            result.details().setTimeBasis(incoming.timeBasis());
+        }
+        return result;
+    }
+
+    /**
+     * 短时连续扣款只在同一渠道、同一卡、来源互补且时间唯一时补齐凭证。
+     * 只允许普通扣款，不凭时间猜测两家商户、两张卡或两笔订单的归属。
+     */
+    private Entry sameMoment(Entry incoming, List<Entry> alternatives) {
+        if (!simpleDebit(incoming)) {
+            return null;
+        }
+        Entry result = null;
+        String account = incoming.getAccount();
+        for (Entry row : alternatives) {
+            if (!simpleDebit(row) || !same(incoming.getChannel(), row.getChannel())) {
+                return null;
+            }
+            if (conflict(Facts.bank(row.getAccount()), Facts.bank(account))
+                || conflict(Facts.tail(row.getAccount()), Facts.tail(account))) {
+                return null;
+            }
+            account = Facts.fullerAccount(account, row.getAccount());
+            long gap = Math.abs(row.getTime() - incoming.getTime());
+            if (gap <= SIMULTANEOUS) {
+                if (result != null || score(row, incoming) != CONFIDENT) {
+                    return null;
+                }
+                result = row;
+            } else if (gap < SEPARATE_MOMENTS) {
+                return null;
+            }
+        }
+        return Facts.bank(account).isEmpty() || Facts.tail(account).isEmpty() ? null : result;
+    }
+
+    private boolean simpleDebit(Entry row) {
+        if (!row.posted() || row.getKind() != Entry.Kind.EXPENSE) {
+            return false;
+        }
+        if (personalEntry(row) || included(row)) {
+            return false;
+        }
+        if (!independent(row) || ServiceNotice.present(row)) {
+            return false;
+        }
+        boolean plain = row.needsCategory() && row.getPlatform().isEmpty() && row.details().product().isEmpty();
+        boolean generic = Categories.merchantKey(row.getMerchant()).isEmpty() || gateway(row);
+        if (!plain || !generic) {
+            return false;
+        }
+        return row.sources().stream().allMatch(source -> source.family() == Source.Family.BANK
+            || source.family() == Source.Family.MESSAGE || source.family() == Source.Family.WALLET);
+    }
+
+    /**
      * 同一家银行的手机银行和信用卡应用可能同时报送同一扣款。
      * 两者都指向同一订单时，先保留一组待核对凭证，等支付平台提供独立佐证。
      */
@@ -586,7 +912,7 @@ final class Book {
         if (!incoming.from(Source.Family.BANK) || protectedRow(order)) {
             return null;
         }
-        Entry peer = onlyPeer(order);
+        Entry peer = onlyPeer(order, order.getKind());
         if (peer == null || !order.getId().equals(peer.getRelated())) {
             return null;
         }
@@ -677,7 +1003,10 @@ final class Book {
         if (!matchable(a)) {
             return NO_MATCH;
         }
-        if (differentAmount(a, b)) {
+        if (differentAmount(a, b) || differentParents(a, b)) {
+            return NO_MATCH;
+        }
+        if (OrderEvidence.conflictingNumbers(a, b)) {
             return NO_MATCH;
         }
         boolean sameSource = !Collections.disjoint(a.sources(), b.sources());
@@ -705,10 +1034,12 @@ final class Book {
         String bankA = Facts.bank(a.getAccount());
         String bankB = Facts.bank(b.getAccount());
         boolean differentCard = conflict(cardA, cardB) || conflict(bankA, bankB);
-        if (differentCard || incompatibleAccounts(a, b)) {
+        boolean funding = a.getFunding() != null && a.getFunding().conflictsWith(b.getFunding());
+        if (differentCard || funding) {
             return NO_MATCH;
         }
-        if (conflict(a.getChannel(), b.getChannel()) || differentPlatforms(a, b)) {
+        boolean channelConflict = conflict(a.getChannel(), b.getChannel()) || incompatibleAccounts(a, b);
+        if (channelConflict || differentPlatforms(a, b)) {
             return NO_MATCH;
         }
         boolean sameBank = same(bankA, bankB);
@@ -877,11 +1208,16 @@ final class Book {
             return true;
         }
         boolean bank = row.from(Source.Family.BANK) || row.from(Source.Family.MESSAGE);
+        boolean alipay = bank && Source.ALIPAY.label().equals(row.getChannel());
+        if (alipay && Funding.gatewayName(row.getMerchant())) {
+            return true;
+        }
         if (!bank || !Source.WECHAT.label().equals(row.getChannel())) {
             return false;
         }
         return switch (row.getMerchant()) {
-            case "财付通", "财付通快捷", "财付通快捷支付", "微信支付", "微信支付快捷", "微信支付快捷支付" -> true;
+            case "财付通", "财付通快捷", "财付通快捷支付", "微信支付", "微信支付快捷", "微信支付快捷支付",
+                "微信快捷", "微信快捷支付" -> true;
             default -> false;
         };
     }
@@ -920,11 +1256,15 @@ final class Book {
         return !same(a.getMerchant(), a.getPlatform()) && !same(b.getMerchant(), b.getPlatform());
     }
 
+    static boolean differentCardTypes(String x, String y) {
+        return x.contains("信用卡") && y.contains("储蓄卡")
+            || x.contains("储蓄卡") && y.contains("信用卡");
+    }
+
     private static boolean incompatibleAccounts(Entry a, Entry b) {
         String x = a.getAccount();
         String y = b.getAccount();
-        boolean debitCredit = x.contains("信用卡") && y.contains("储蓄卡")
-            || x.contains("储蓄卡") && y.contains("信用卡");
+        boolean debitCredit = differentCardTypes(x, y);
         boolean storedValue = Facts.any(x, "零钱", "余额", "花呗", "白条", "月付")
             || Facts.any(y, "零钱", "余额", "花呗", "白条", "月付");
         return debitCredit || storedValue && conflict(x, y);
@@ -939,7 +1279,7 @@ final class Book {
         return false;
     }
 
-    private static boolean same(String a, String b) {
+    static boolean same(String a, String b) {
         return !a.isEmpty() && a.equals(b);
     }
 
@@ -1165,6 +1505,7 @@ final class Book {
             result.setChannel(extra.getChannel());
         }
         result.setAccount(Facts.fullerAccount(first.getAccount(), extra.getAccount()));
+        CombinedDebit.preserveAccount(result, first, extra);
         boolean refine = betterShop || Facts.OTHER.equals(result.getCategory());
         boolean canRefine = refine && Categories.applicable(result);
         if (canRefine && !Facts.OTHER.equals(extra.getCategory())) {
@@ -1181,14 +1522,24 @@ final class Book {
      * 只为唯一匹配且累计未超出实付的退款关联原单。
      */
     private void assignRefund(Entry incoming) {
-        if (incoming.getKind() != Entry.Kind.REFUND || incoming.pending()) {
+        if (!RefundLedger.eligible(incoming)) {
+            return;
+        }
+        String parent = PaymentParser.possiblePayment(incoming);
+        Entry payment = parent.isEmpty() ? null : get(bySignature.get(parent));
+        boolean posted = payment != null && payment.posted();
+        if (posted && !included(payment)) {
+            refunds.checkOriginal(payment, incoming);
+            return;
+        }
+        if (!PaymentParser.parentPayment(incoming).isEmpty()) {
             return;
         }
         long time = incoming.getTime();
         Entry original = null;
         for (List<Entry> group : byTime.subMap(time - REFUND_WINDOW, true, time, true).values()) {
             for (Entry order : group) {
-                if (!included(order) && canRefund(order, incoming)) {
+                if (!included(order) && refunds.canRefund(order, incoming)) {
                     if (original != null) {
                         return;
                     }
@@ -1197,38 +1548,7 @@ final class Book {
             }
         }
         if (original != null) {
-            incoming.setRelated(original.getId());
-            Categories.assign(incoming, Categories.path(original), PurchaseDetails.LINK);
-            if (incoming.getMerchant().isEmpty()) {
-                incoming.setMerchant(original.getMerchant());
-                incoming.details().setMerchantSource(PurchaseDetails.LINK);
-            }
+            RefundLedger.linkRefund(incoming, original);
         }
-    }
-
-    private boolean canRefund(Entry order, Entry refund) {
-        if (order.getForeign() != null || refund.getForeign() != null) {
-            return false;
-        }
-        if (!order.posted() || order.getKind() != Entry.Kind.EXPENSE) {
-            return false;
-        }
-        if (refund.getCents() > order.getCents() || incompatibleAccounts(order, refund)) {
-            return false;
-        }
-        if (conflict(Facts.bank(order.getAccount()), Facts.bank(refund.getAccount()))
-            || conflict(Facts.tail(order.getAccount()), Facts.tail(refund.getAccount()))) {
-            return false;
-        }
-        if (conflict(order.getChannel(), refund.getChannel())) {
-            return false;
-        }
-        boolean sameMerchant = same(order.getMerchant(), refund.getMerchant());
-        boolean samePurchase = same(order.getPlatform(), refund.getPlatform())
-            && same(order.getAccount(), refund.getAccount()) && order.getCents().equals(refund.getCents());
-        if (!sameMerchant && !samePurchase) {
-            return false;
-        }
-        return refunded.getOrDefault(order.getId(), 0L) + refund.getCents() <= order.getCents();
     }
 }

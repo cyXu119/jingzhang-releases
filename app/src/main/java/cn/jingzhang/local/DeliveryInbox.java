@@ -2,7 +2,11 @@ package cn.jingzhang.local;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.BiPredicate;
 
 /**
@@ -13,6 +17,10 @@ import java.util.function.BiPredicate;
  */
 final class DeliveryInbox {
     private static final int LIMIT = 16;
+    /**
+     * 只有金额和渠道时，先等同批付款到达，再于快捷分类提醒前核对。
+     */
+    static final long SETTLE_DELAY = 15_000L;
 
     /**
      * 短时待关联的配送信息，不进入数据库或导出。
@@ -36,20 +44,50 @@ final class DeliveryInbox {
 
     Entry receive(Book book, DeliveryHint hint, long now) {
         Entry result = book.delivery(hint, Collections.emptyList());
-        boolean current = hint.time() <= now && now - hint.time() < DeliveryHint.WINDOW;
-        if (result == null && current) {
+        if (result != null && hint.identifies(result)) {
+            return result;
+        }
+        if (hint.time() <= now && now - hint.time() < DeliveryHint.WINDOW) {
             if (recent.size() >= LIMIT) {
                 recent.remove(0);
             }
             recent.add(hint);
         }
-        return result;
+        return null;
+    }
+
+    /**
+     * 同批付款到齐后再补店名。多个进度指向同一笔却给出不同店名时，整组跳过。
+     */
+    List<Entry> settle(Book book, List<DeliveryHint> applied) {
+        Map<String, Entry> matches = new HashMap<>();
+        Set<String> conflicts = new HashSet<>();
+        Map<DeliveryHint, String> used = new HashMap<>();
+        for (DeliveryHint hint : recent) {
+            Entry match = book.delivery(hint, Collections.emptyList());
+            if (match == null) {
+                continue;
+            }
+            used.put(hint, match.getId());
+            Entry previous = matches.put(match.getId(), match);
+            if (previous != null && !OrderEvidence.shop(previous).equals(OrderEvidence.shop(match))) {
+                conflicts.add(match.getId());
+            }
+        }
+        recent.removeAll(used.keySet());
+        matches.keySet().removeAll(conflicts);
+        used.forEach((hint, id) -> {
+            if (matches.containsKey(id)) {
+                applied.add(hint);
+            }
+        });
+        return new ArrayList<>(matches.values());
     }
 
     /**
      * 重用原有合并、组合支付和待核对流程，只允许给本批次唯一命中的消费添加店名。
      */
-    List<Entry> changes(Book book, Entry payment) {
+    List<Entry> changes(Book book, Entry payment, List<DeliveryHint> applied) {
         List<Entry> updates = book.changes(payment);
         if (recent.isEmpty() || payment.getKind() != Entry.Kind.EXPENSE) {
             return updates;
@@ -60,7 +98,7 @@ final class DeliveryInbox {
             if (!row.posted() || Book.protectedRow(row)) {
                 continue;
             }
-            Entry change = uniqueShop(book, updates, row);
+            Entry change = uniqueShop(book, updates, row, applied);
             if (change != null) {
                 result.set(index, change);
             }
@@ -68,13 +106,14 @@ final class DeliveryInbox {
         return result;
     }
 
-    private Entry uniqueShop(Book book, List<Entry> updates, Entry row) {
+    private Entry uniqueShop(Book book, List<Entry> updates, Entry row, List<DeliveryHint> applied) {
         Entry result = null;
         List<DeliveryHint> used = new ArrayList<>();
         boolean ambiguous = false;
         for (DeliveryHint hint : recent) {
             Entry match = book.delivery(hint, updates);
-            if (match == null || !match.getId().equals(row.getId())) {
+            boolean samePayment = match != null && match.getId().equals(row.getId());
+            if (!samePayment || !hint.identifies(match)) {
                 continue;
             }
             used.add(hint);
@@ -84,6 +123,10 @@ final class DeliveryInbox {
             result = match;
         }
         recent.removeAll(used);
-        return ambiguous ? null : result;
+        if (ambiguous) {
+            return null;
+        }
+        applied.addAll(used);
+        return result;
     }
 }

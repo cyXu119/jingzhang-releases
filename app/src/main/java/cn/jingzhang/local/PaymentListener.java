@@ -5,11 +5,17 @@ import android.os.Bundle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
+import java.util.regex.Pattern;
+
 /**
  * 系统持有绑定；断开后只请求系统重连，不轮询其他应用。
  */
 public final class PaymentListener extends NotificationListenerService {
     private static final long LOOKBACK = 12L * 60 * 60 * 1000;
+    private static final Pattern RECEIPT_FIELD = Pattern.compile("^(?:商户全称|商户名称|商家名称|商品说明|商品名称|商品信息)"
+        + "\\s*:\\s*[\\p{L}0-9()·& -]{2,46}$");
+    private static final Pattern PRIVATE_FIELD = Pattern.compile("电话|地址|联系人|姓名|账户|密码|验证码|单号|小区|楼栋|"
+        + "优惠|领取|点击|提醒|支付|付款|收款|扣款|退款|订单|尾号|\\d(?:[- ]?\\d){3,}|\\d元");
     private static volatile boolean live;
     private LedgerApp app;
 
@@ -100,6 +106,8 @@ public final class PaymentListener extends NotificationListenerService {
             String text = body(extras, source);
             if (source.family() == Source.Family.ORDER) {
                 text = deliveryText(extras, title, text);
+            } else if (source == Source.ALIPAY || source == Source.WECHAT) {
+                text = paymentText(extras, title, text);
             }
             boolean titleOnly = !title.isEmpty() && source != Source.MESSAGE;
             if (text.isEmpty() && !titleOnly) {
@@ -115,13 +123,39 @@ public final class PaymentListener extends NotificationListenerService {
     }
 
     /**
+     * 仅接受当前付款的标准字段。完整标题可补空正文，副标题只能补明确标注的单个商品或商户，
+     * 不借它确定金额或支付状态。微信仍须先通过发送者检查，不读消息列表和会话摘要。
+     */
+    private static String paymentText(Bundle data, String title, String text) {
+        String expanded = value(data, Notification.EXTRA_TITLE_BIG, 160);
+        boolean singleTitle = !expanded.contains("\n") && !title.contains(expanded);
+        if (text.isEmpty() && singleTitle) {
+            if (Facts.any(expanded, "支付成功", "付款成功", "扣款成功", "收款到账", "退款到账", "元的支出")) {
+                return expanded;
+            }
+        }
+        String field = Facts.tidy(value(data, Notification.EXTRA_SUB_TEXT, 64));
+        if (text.isEmpty() || !RECEIPT_FIELD.matcher(field).matches()) {
+            return text;
+        }
+        boolean repeated = title.contains(field) || text.contains(field);
+        if (repeated || PRIVATE_FIELD.matcher(field).find()) {
+            return text;
+        }
+        boolean product = field.startsWith("商品");
+        boolean exists = product ? Facts.any(text, "商品", "订单内容", "消费项目") : !PaymentParser.merchant(text).isEmpty();
+        return exists ? text : text + "，" + field;
+    }
+
+    /**
      * 仅在已识别的配送进度里查找系统给出的副标题，不读取自定义布局。
      */
     private static String deliveryText(Bundle data, String title, String text) {
-        String visible = title + " " + text;
+        String visible = (title + " " + text).trim();
         if (!DeliveryHint.isProgress(visible)) {
             return text;
         }
+        boolean accepted = visible.endsWith("商家已接单") || visible.endsWith("订单已接单");
         StringBuilder result = new StringBuilder(text);
         for (String key : new String[]{Notification.EXTRA_TEXT, Notification.EXTRA_SUB_TEXT,
             Notification.EXTRA_TITLE_BIG, Notification.EXTRA_SUMMARY_TEXT}) {
@@ -130,6 +164,12 @@ public final class PaymentListener extends NotificationListenerService {
             if (additional && result.indexOf(detail) < 0) {
                 if (DeliveryHint.describesOrder(detail)) {
                     result.append('，').append(detail);
+                } else if (accepted && result.length() == text.length()) {
+                    if (!DeliveryHint.plainStoreLine(detail)) {
+                        continue;
+                    }
+                    // 部分闪购把接单状态和店名分放在两行。后续仍需校验店名及订单归属。
+                    result.append(' ').append(detail);
                 }
             }
         }

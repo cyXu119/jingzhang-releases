@@ -15,6 +15,11 @@ final class ServiceNotice {
     private static final String SERVICE = PaymentParser.NOTICE_KEY + "service";
     private static final String WALLET = PaymentParser.NOTICE_KEY + "service-wallet";
     private static final long WINDOW = 30_000L;
+    private static final long FUND_WINDOW = 60_000L;
+    /**
+     * 定投结果有时晚于扣款提醒。超过一分钟须有银行和钱包双方佐证。
+     */
+    private static final long CONFIRMED_FUND_WINDOW = 120_000L;
     private static final Pattern FUND = Pattern.compile("基金定投|定投金额|基金申购确认|基金份额确认");
     private static final Pattern CONFIRMATION = Pattern.compile("[,。 ]*定投受理结果预计将?于\\s*"
         + "\\d{4}[-年]\\d{1,2}[-月]\\d{1,2}日?\\s*确认[。! ]*$");
@@ -25,8 +30,8 @@ final class ServiceNotice {
         + "(?:[您你]的)?基金\\s*([\\p{L}\\d()·& +.\\-]{2,46}?)\\s*定投(?:扣款)?成功[,。! ]+" + AMOUNT);
     private static final Pattern NO_NAME = Pattern.compile("^(?:支付宝\\s*)?" + SUCCESS + "[ :,。!]+" + AMOUNT);
     private static final Pattern SERVICE_PAID = Pattern.compile("续费(?:扣款)?成功|(?:自动续费|连续包[年月季])"
-        + ".{0,24}(?:已扣款|扣款成功|扣费成功)|缴费成功|充值成功|代扣成功");
-    private static final Pattern SERVICE_TITLE = Pattern.compile("续费|缴费|充值|代扣|扣费");
+        + ".{0,24}(?:已扣款|扣款成功|扣费成功)|缴费成功|缴纳成功|充值成功|代扣成功");
+    private static final Pattern SERVICE_TITLE = Pattern.compile("续费|缴费|缴纳|充值|代扣|扣费");
 
     private ServiceNotice() {}
 
@@ -130,7 +135,8 @@ final class ServiceNotice {
         if (payment.getKind() != Entry.Kind.EXPENSE || !payment.getPlatform().isEmpty()) {
             return false;
         }
-        if (Math.abs(first.getTime() - second.getTime()) > WINDOW || !first.getCents().equals(second.getCents())) {
+        long window = proof.investment() ? fundWindow(payment) : WINDOW;
+        if (Math.abs(first.getTime() - second.getTime()) > window || !first.getCents().equals(second.getCents())) {
             return false;
         }
         if (!Source.ALIPAY.label().equals(payment.getChannel()) || Book.conflictingPayment(first, second)) {
@@ -157,6 +163,23 @@ final class ServiceNotice {
         return payment.details().product().isEmpty() && Categories.merchantKey(payment.getMerchant()).isEmpty()
             && (payment.needsCategory() || payment.details().hasPersonalDetails())
             && payment.getForeign() == null && payment.getFunding() == null;
+    }
+
+    private static long fundWindow(Entry payment) {
+        boolean corroborated = payment.sources().contains(Source.ALIPAY) && bankNotice(payment);
+        return corroborated ? CONFIRMED_FUND_WINDOW : FUND_WINDOW;
+    }
+
+    /**
+     * 同额扣款已证实是定投时，不再把另有交易单号和商户的独立付款留在待核对。
+     */
+    static boolean separatePurchase(Entry fund, Entry purchase) {
+        if (!bankNotice(fund) || !fund.getId().equals(purchase.getRelated())) {
+            return false;
+        }
+        boolean individual = purchase.sources().size() == 1 && purchase.sources().contains(Source.ALIPAY);
+        boolean identified = Book.hasReference(purchase) && !Categories.merchantKey(purchase.getMerchant()).isEmpty();
+        return individual && identified && !present(purchase) && Book.POSSIBLE_DUPLICATE.equals(purchase.getReview());
     }
 
     private static boolean bankNotice(Entry row) {

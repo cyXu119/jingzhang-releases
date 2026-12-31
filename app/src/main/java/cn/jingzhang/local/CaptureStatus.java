@@ -9,6 +9,7 @@ import java.util.Map;
  * 每个来源只保留最近一次处理的时间和结果，进程结束即丢弃。这里不接收通知原文或交易字段。
  */
 final class CaptureStatus {
+    static final String DELIVERY_RECEIVED = "已收到配送进度";
     private final Map<String, Signal> latest = new HashMap<>();
 
     /**
@@ -110,8 +111,13 @@ final class CaptureStatus {
     }
 
     private static boolean refined(Signal previous, Source source, long time, String outcome) {
-        boolean result = source == Source.WECHAT_PAGE || source == Source.ALIPAY_PAGE;
-        if (!result || previous.time != time) {
+        if (previous.time != time) {
+            return false;
+        }
+        if (previous.source == source && DELIVERY_RECEIVED.equals(previous.outcome)) {
+            return true;
+        }
+        if (source != Source.WECHAT_PAGE && source != Source.ALIPAY_PAGE) {
             return false;
         }
         // 同一个窗口可能在首帧之后才显示金额。保留最终写入状态，避免被稍后的重复回调覆盖。
